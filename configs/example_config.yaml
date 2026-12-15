@@ -1,0 +1,62 @@
+# Example overrides. Anything omitted keeps its default (see src/config.py).
+# Use with:  python main.py <command> --config configs/example_config.yaml
+# or override a single value:  --set segmentation.window_s=0.25
+
+hardware:
+  microphone_bandwidth_hz: null      # fill in from the microphone datasheet (UNVERIFIED)
+  anti_alias_guard_fraction: 0.9     # trust only the lowest 90 % of Nyquist until the
+                                     # Apollo anti-aliasing response is confirmed
+
+load:
+  channel: 0                         # channel index, or "mean"
+
+preprocess:
+  target_sample_rate_hz: null        # null: keep each file's own rate (training requires one rate)
+
+noise:
+  enabled: true                      # false: leave the signal untouched
+  dc_removal: true
+  highpass_hz: null                  # no band-limiting unless you can justify it
+  lowpass_hz: null
+  bandpass_hz: null
+  notch_hz: []
+  auto_notch: false
+  method: spectral_gate              # none | spectral_gate | spectral_subtraction | wiener | noisereduce
+  gate_n_std: 1.5
+  gate_reduction_db: 12.0
+  zero_phase: true                   # false = causal filtering (real-time compatible)
+
+segmentation:
+  window_s: 0.5
+  overlap: 0.5
+
+features:
+  source: cleaned                    # cleaned | raw
+  band_edges_hz: null                # e.g. [0, 500, 2000, 5000, 10000]; clipped to the bandwidth
+  n_mfcc: 13
+
+spectrogram:
+  representation: stft               # stft (linear frequency) | mel
+  target_shape: [128, 128]
+
+split:
+  test_size: 0.25                    # fraction of WELDS held out for testing
+  val_size: 0.2
+  seed: 42
+  multilabel_policy: exclude         # exclude | first
+  min_experiments_per_class: 4       # software minimum, not a statement of scientific adequacy
+
+anomaly:
+  threshold_quantile: 0.99
+  min_consecutive_windows: 2
+  use_unlabelled_for_training: false
+
+cnn1d:
+  channels: [16, 32, 64, 64]
+  epochs: 40
+  patience: 8
+
+cnn2d:
+  channels: [16, 32, 64]
+  epochs: 40
+  patience: 8

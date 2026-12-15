@@ -1,0 +1,300 @@
+"""Stage functions that connect the modules into a reproducible workflow.
+
+Stages (each can be run alone from ``main.py``)
+-----------------------------------------------
+init          create folders and an empty ``data/metadata.csv`` template
+synth         write a SYNTHETIC test dataset (software testing only)
+inspect       validate metadata, quality-check every recording, overview plots
+clean         raw -> cleaned recordings (+ processing log per file)
+window        sliding-window table (``data/processed/windows.csv``)
+features      feature table (``data/processed/features.csv``)
+spectrograms  fixed-size spectrograms (+ example images)
+assess        decide whether the data can support supervised / anomaly models
+train         train the selected models (refuses when data are insufficient)
+explain       permutation importance + SHAP for the trained tree models
+compare       model comparison table
+all           everything above in order
+
+Every stage returns a small dict and prints plain-language messages; refusals
+(for example "only normal welds available") are reported, not hidden.
+"""
+
+from __future__ import annotations
+
+import logging
+import traceback
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+
+import pandas as pd
+
+from .config import Config
+from .data_loader import (
+    REQUIRED_METADATA_COLUMNS,
+    OPTIONAL_METADATA_COLUMNS,
+    inspect_dataset,
+    load_audio,
+    load_metadata,
+    channel_for_row,
+    recording_path,
+    validate_metadata,
+)
+from .evaluation import SYNTHETIC_WARNING, write_comparison
+from .feature_extraction import extract_features, feature_columns, feature_quality_report, save_features
+from .preprocessing import ensure_uniform_sample_rate, process_dataset
+from .segmentation import build_window_table, check_sequence, segmentation_summary
+from .training_common import (
+    InsufficientDataError,
+    assess_dataset,
+    load_features,
+    write_assessment,
+)
+
+logger = logging.getLogger(__name__)
+
+ALL_MODELS = ("decision_tree", "random_forest", "xgboost", "anomaly", "cnn_1d", "cnn_2d")
+
+
+def _say(msg: str = "") -> None:
+    print(msg, flush=True)
+
+
+# --------------------------------------------------------------------------- #
+def stage_init(cfg: Config) -> Dict[str, Any]:
+    cfg.paths.ensure()
+    created = False
+    if not cfg.paths.metadata_csv.exists():
+        cols = REQUIRED_METADATA_COLUMNS + OPTIONAL_METADATA_COLUMNS
+        pd.DataFrame(columns=cols).to_csv(cfg.paths.metadata_csv, index=False)
+        created = True
+    _say(f"project root: {cfg.paths.root}")
+    _say(f"metadata template {'created' if created else 'already exists'}: "
+         f"{cfg.paths.metadata_csv}")
+    return {"metadata": str(cfg.paths.metadata_csv), "created": created}
+
+
+def stage_synth(root: Optional[Path] = None, seed: int = 0) -> Config:
+    from .synthetic_data import SyntheticSpec, generate_synthetic_dataset, synthetic_config
+    cfg = synthetic_config(root)
+    cfg.paths.ensure()
+    meta = generate_synthetic_dataset(cfg.paths.root, SyntheticSpec(seed=seed))
+    _say(SYNTHETIC_WARNING)
+    _say(f"wrote {len(meta)} synthetic recordings to {cfg.paths.raw}")
+    return cfg
+
+
+def _load_meta(cfg: Config) -> pd.DataFrame:
+    meta = load_metadata(cfg.paths.metadata_csv)
+    if meta.empty:
+        raise InsufficientDataError(
+            f"{cfg.paths.metadata_csv} has no rows. Add one row per welding experiment "
+            "(see README, 'Importing Apollo recordings').")
+    return meta
+
+
+def stage_inspect(cfg: Config, n_plots: int = 3) -> Dict[str, Any]:
+    cfg.paths.ensure()
+    meta = _load_meta(cfg)
+    issues = validate_metadata(meta, cfg)
+    for i in issues:
+        _say(str(i))
+    insp = inspect_dataset(meta, cfg)
+    insp.to_csv(cfg.paths.inspection_csv, index=False)
+    n_bad = int((~insp["usable"].fillna(False).astype(bool)).sum())
+    _say(f"{len(meta)} recordings, {n_bad} unusable; report: {cfg.paths.inspection_csv}")
+    if n_plots:
+        from .visualization import plot_overview, save_figure
+        for _, r in meta.head(n_plots).iterrows():
+            try:
+                rec = load_audio(recording_path(r, cfg, "raw"), channel_for_row(r, cfg))
+            except Exception as exc:
+                _say(f"  cannot plot {r['experiment_id']}: {exc}")
+                continue
+            save_figure(plot_overview(rec, cfg, title=str(r["experiment_id"])),
+                        cfg.paths.figures / f"overview_{r['experiment_id']}.png")
+    errors = [i for i in issues if i.level == "error"]
+    return {"n_errors": len(errors), "n_warnings": len(issues) - len(errors),
+            "n_unusable": n_bad}
+
+
+def stage_clean(cfg: Config, overwrite: Optional[bool] = None) -> pd.DataFrame:
+    meta = _load_meta(cfg)
+    errors = [i for i in validate_metadata(meta, cfg) if i.level == "error"]
+    if errors:
+        raise ValueError("metadata errors must be fixed first:\n"
+                         + "\n".join(str(e) for e in errors))
+    log = process_dataset(meta, cfg, overwrite=overwrite)
+    _say(log.groupby("status").size().to_string())
+    return log
+
+
+def stage_window(cfg: Config) -> pd.DataFrame:
+    meta = _load_meta(cfg)
+    windows, intervals, skipped = build_window_table(meta, cfg)
+    for s in skipped:
+        _say(f"  skipped: {s}")
+    if windows.empty:
+        raise InsufficientDataError("no windows produced (all recordings skipped or too short)")
+    problems = check_sequence(windows)
+    if problems:
+        raise AssertionError("window table inconsistent:\n" + "\n".join(problems))
+    cfg.paths.processed.mkdir(parents=True, exist_ok=True)
+    windows.to_csv(cfg.paths.windows_csv, index=False)
+    intervals.to_csv(cfg.paths.processed / "weld_intervals.csv", index=False)
+    fs = ensure_uniform_sample_rate(windows["sample_rate_hz"].unique(),
+                                    cfg.preprocess.require_uniform_sample_rate)
+    _say(f"{len(windows)} windows from {windows['experiment_id'].nunique()} experiments "
+         f"(fs = {fs:g} Hz, window {cfg.segmentation.window_s}s, "
+         f"overlap {cfg.segmentation.overlap:.0%}); {cfg.paths.windows_csv}")
+    _say(segmentation_summary(windows).to_string(index=False))
+    return windows
+
+
+def stage_features(cfg: Config) -> pd.DataFrame:
+    if cfg.paths.windows_csv.exists():
+        windows = pd.read_csv(cfg.paths.windows_csv)
+        windows["experiment_id"] = windows["experiment_id"].astype(str)
+        windows["labels"] = windows["labels"].fillna("").astype(str)
+        windows["filename"] = windows["filename"].fillna("").astype(str)
+        windows["channel"] = windows["channel"].fillna("").astype(str)
+        windows["is_synthetic"] = windows["is_synthetic"].astype(bool)
+        windows["in_defect_interval"] = windows["in_defect_interval"].astype(bool)
+    else:
+        windows = stage_window(cfg)
+    feats = extract_features(windows, cfg)
+    save_features(feats, cfg.paths.features_csv)
+    rep = feature_quality_report(feats)
+    _say(f"{rep['n_rows']} rows x {rep['n_features']} features -> {cfg.paths.features_csv}")
+    if rep["n_nan_cells"]:
+        _say(f"  note: {rep['n_nan_cells']} NaN feature cells (imputed on training data only)")
+    if rep["constant_features"]:
+        _say(f"  constant features (dropped inside the model pipelines): "
+             f"{len(rep['constant_features'])}")
+    return feats
+
+
+def stage_spectrograms(cfg: Config) -> Dict[str, Any]:
+    from .spectrogram_generation import build_spectrograms, save_spectrogram_images
+    feats = load_features(cfg.paths.features_csv)
+    w = feats[feats["phase"] == cfg.split.phase].reset_index(drop=True)
+    specs = build_spectrograms(w, cfg)
+    imgs = save_spectrogram_images(w, specs, cfg) if cfg.spectrogram.save_images else []
+    _say(f"{specs.shape[0]} spectrograms of shape {specs.shape[1:]} "
+         f"({cfg.spectrogram.representation}); cache in {cfg.paths.spectrograms}")
+    return {"shape": list(specs.shape), "images": [str(p) for p in imgs]}
+
+
+def stage_assess(cfg: Config) -> Any:
+    feats = load_features(cfg.paths.features_csv)
+    a = assess_dataset(feats, cfg)
+    path = write_assessment(a, cfg)
+    _say(a.to_markdown())
+    _say(f"saved: {path}")
+    return a
+
+
+def _run_model(name: str, cfg: Config, feats: pd.DataFrame) -> Dict[str, Any]:
+    if name == "decision_tree":
+        from . import train_decision_tree as m
+        r = m.train(cfg, feats)
+        return {"status": "trained", "model": str(r.model_path)}
+    if name == "random_forest":
+        from . import train_random_forest as m
+        r = m.train(cfg, feats)
+        return {"status": "trained", "model": str(r.model_path), "tuned": r.tuned}
+    if name == "xgboost":
+        from . import train_xgboost as m
+        r = m.train(cfg, feats)
+        return {"status": "trained", "model": str(r.model_path), "tuned": r.tuned}
+    if name == "anomaly":
+        from .anomaly_detection import train_anomaly_detector
+        r = train_anomaly_detector(cfg, feats)
+        return {"status": "trained", "model": str(r.model_path), "events": int(len(r.events))}
+    if name == "cnn_1d":
+        from . import train_cnn_1d as m
+        r = m.train(cfg, feats)
+        return {"status": "trained", "model": str(r["checkpoint"])}
+    if name == "cnn_2d":
+        from . import train_cnn_2d as m
+        r = m.train(cfg, feats)
+        return {"status": "trained", "model": str(r["checkpoint"])}
+    raise ValueError(f"unknown model {name!r}; choose from {ALL_MODELS}")
+
+
+def stage_train(cfg: Config, which: Sequence[str] = ALL_MODELS) -> Dict[str, Dict[str, Any]]:
+    """Train the models in ``which``. A model that the data cannot support is
+    refused with an explanation; other models still run."""
+    feats = load_features(cfg.paths.features_csv)
+    a = assess_dataset(feats, cfg)
+    write_assessment(a, cfg)
+    _say(a.to_markdown())
+    results: Dict[str, Dict[str, Any]] = {}
+    for name in which:
+        _say(f"--- {name}")
+        try:
+            results[name] = _run_model(name, cfg, feats)
+        except InsufficientDataError as exc:
+            results[name] = {"status": "refused", "reason": str(exc)}
+            _say(f"REFUSED: {exc}")
+        except ImportError as exc:
+            results[name] = {"status": "missing_dependency", "reason": str(exc)}
+            _say(f"SKIPPED (missing dependency): {exc}")
+        except Exception as exc:
+            results[name] = {"status": "error", "reason": f"{type(exc).__name__}: {exc}"}
+            logger.error("%s failed:\n%s", name, traceback.format_exc())
+            _say(f"ERROR in {name}: {exc}")
+    write_comparison(cfg.paths.reports)
+    return results
+
+
+def stage_explain(cfg: Config) -> Dict[str, Any]:
+    from .explainability import explain_bundle
+    import joblib
+    feats = load_features(cfg.paths.features_csv)
+    out: Dict[str, Any] = {}
+    for p in sorted(cfg.paths.models.glob("*.joblib")):
+        b = joblib.load(p)
+        if b.get("kind") != "sklearn":
+            continue
+        try:
+            out[b["name"]] = explain_bundle(p, feats, cfg)
+            _say(f"explained {b['name']}")
+        except Exception as exc:
+            out[b["name"]] = {"error": str(exc)}
+            _say(f"explain failed for {b['name']}: {exc}")
+    return out
+
+
+def stage_compare(cfg: Config) -> pd.DataFrame:
+    df, csv, md = write_comparison(cfg.paths.reports)
+    _say(f"comparison: {csv}, {md}")
+    if not df.empty:
+        cols = [c for c in ("model", "level", "n_test_welds", "accuracy", "balanced_accuracy",
+                            "f1_macro", "recall_not_normal", "fnr_not_normal",
+                            "fpr_not_normal", "roc_auc_not_normal", "pr_auc_not_normal",
+                            "detection_rate", "median_latency_s") if c in df.columns]
+        _say(df[cols].round(3).to_string(index=False))
+    return df
+
+
+def stage_all(cfg: Config, models: Sequence[str] = ALL_MODELS, overwrite: bool = False
+              ) -> Dict[str, Any]:
+    stage_init(cfg)
+    stage_inspect(cfg)
+    stage_clean(cfg, overwrite=overwrite)
+    stage_window(cfg)
+    stage_features(cfg)
+    stage_spectrograms(cfg)
+    a = stage_assess(cfg)
+    res = stage_train(cfg, models)
+    stage_explain(cfg)
+    stage_compare(cfg)
+    return {"assessment_supervised_ok": a.supervised_ok, "assessment_anomaly_ok": a.anomaly_ok,
+            "models": res}
+
+
+__all__: List[str] = [
+    "ALL_MODELS", "stage_init", "stage_synth", "stage_inspect", "stage_clean", "stage_window",
+    "stage_features", "stage_spectrograms", "stage_assess", "stage_train", "stage_explain",
+    "stage_compare", "stage_all", "feature_columns",
+]

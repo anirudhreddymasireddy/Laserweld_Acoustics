@@ -1,0 +1,28 @@
+# environments and caches
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.pip_install.log
+
+# data: raw recordings and derived arrays are not committed by default
+data/raw/*
+!data/raw/.gitkeep
+data/cleaned/*
+!data/cleaned/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/spectrograms/*
+!data/spectrograms/.gitkeep
+
+# trained models (can be large / are reproducible)
+models/*
+!models/.gitkeep
+
+# generated reports and the synthetic demo project
+reports/*
+!reports/README.md
+synthetic_demo/
