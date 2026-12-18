@@ -285,8 +285,8 @@ def assess_dataset(df: pd.DataFrame, cfg: Optional[Config] = None) -> DatasetAss
         else:
             a.eligible_classes.append(c)
 
-    a.power_table, power_notes = power_balance(
-        lab[lab["y_label"].isin(a.eligible_classes)], a.eligible_classes)
+    labelled_classes = sorted(a.experiments_per_class)
+    a.power_table, power_notes = power_balance(lab, labelled_classes)
     a.notes.extend(power_notes)
 
     if a.n_multilabel:
@@ -312,9 +312,16 @@ def assess_dataset(df: pd.DataFrame, cfg: Optional[Config] = None) -> DatasetAss
             f"only {len(a.eligible_classes)} eligible class(es) {a.eligible_classes}; "
             f"at least {sc.min_classes} are required")
     if a.eligible_classes == [NORMAL_LABEL]:
-        a.supervised_blockers.append(
-            "only normal welds are available: a supervised defect classifier would be "
-            "meaningless. Use anomaly detection only.")
+        others = [c for c in a.experiments_per_class if c != NORMAL_LABEL]
+        if others:
+            a.supervised_blockers.append(
+                f"only 'normal' has enough independent groups; {others} have too few for a "
+                "train/test split. Use `main.py power-cv` (leave one laser power out) for these "
+                "classes, and the anomaly detector.")
+        else:
+            a.supervised_blockers.append(
+                "only normal welds are available: a supervised defect classifier would be "
+                "meaningless. Use anomaly detection only.")
     elif a.eligible_classes and NORMAL_LABEL not in a.eligible_classes:
         a.notes.append("no eligible 'normal' class: the classifier would only separate "
                        "defect types and cannot say whether a weld is normal.")

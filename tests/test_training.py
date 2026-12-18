@@ -115,7 +115,7 @@ def test_multilabel_weld_is_excluded_from_single_label_training(features, synth_
     d = features.copy()
     victim = d.loc[d["labels"] == "porosity", "experiment_id"].iloc[0]
     d.loc[d["experiment_id"] == victim, "labels"] = "porosity;crack"
-    exp = experiment_table(d, synth_project).set_index("experiment_id")
+    exp = experiment_table(d, synth_project).set_index("group_id")    # one recording = one group here
     assert exp.loc[victim, "n_labels"] == 2 and pd.isna(exp.loc[victim, "y_label"])
     t, _ = prepare_supervised_table(d, synth_project)
     assert victim not in set(t["experiment_id"])
@@ -307,3 +307,15 @@ def test_training_on_a_fresh_config_object_does_not_touch_the_test_welds(feature
     test_ids = set(res.split.test["experiment_id"])
     assert train_ids and test_ids and not (train_ids & test_ids)
     assert isinstance(cfg, Config)
+
+
+def test_too_few_failure_groups_points_to_power_cv(features, synth_project):
+    """Like the first real dataset: plenty of normal groups, failure classes with too few."""
+    d = features[features["labels"] != "incomplete_penetration"].copy()
+    keep = d.loc[d["labels"] == "porosity", "experiment_id"].unique()[:2]
+    d = d[(d["labels"] != "porosity") | d["experiment_id"].isin(keep)]
+    a = assess_dataset(d, synth_project)
+    assert a.eligible_classes == ["normal"] and not a.supervised_ok
+    text = " ".join(a.supervised_blockers)
+    assert "power-cv" in text and "porosity" in text and "only normal welds are available" not in text
+    assert "porosity" in a.power_table                 # shown even though it is not eligible

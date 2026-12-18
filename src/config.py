@@ -204,7 +204,10 @@ class InterferenceConfig:
 
     enabled: bool = True
     detect_speech: bool = True
-    frame_s: float = 0.032
+    # 64 ms: with 32 ms frames the narrow analysis band leaves noise so autocorrelated that
+    # voices no longer stand out (seen on the first laptop run). Chosen with a pure-Python replica
+    # of the detector: 7 test scenarios x 10 seeds, no misses, no false events.
+    frame_s: float = 0.064
     # Analysis band: voice fundamentals and their lowest harmonics. Kept low on purpose: a steady
     # tone inside the band (e.g. at 1200 Hz) is periodic at every lag and would make welding
     # frames look as periodic as speech, hiding voices.

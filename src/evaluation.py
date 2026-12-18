@@ -142,7 +142,7 @@ def classification_metrics(y_true: Sequence[str], y_pred: Sequence[str],
         raise ValueError("no samples to evaluate")
     cm = confusion_matrix(yt, yp, labels=classes)
     p, r, f1, support = precision_recall_fscore_support(
-        yt, yp, labels=classes, zero_division=0)
+        yt, yp, labels=classes, average=None, zero_division=0)
     pm, rm, fm, _ = precision_recall_fscore_support(
         yt, yp, labels=classes, average="macro", zero_division=0)
     pw, rw, fw, _ = precision_recall_fscore_support(

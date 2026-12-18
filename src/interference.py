@@ -153,7 +153,7 @@ def read_sidecar_intervals(path: Union[str, Path]) -> List[LabelledInterval]:
 def detect_speech_like(x: Any, fs: float, ic: InterferenceConfig) -> List[Interval]:
     """Intervals (seconds) where the signal looks like voiced speech.
 
-    Per 32 ms frame (50 % overlap), on the 70-600 Hz band: the normalised autocorrelation
+    Per 64 ms frame (50 % overlap), on the 70-600 Hz band: the normalised autocorrelation
     peak between the lags of 400 Hz and 75 Hz (``periodicity``), and the log energy. A frame is
     speech-like when its periodicity is high in absolute terms AND clearly above the usual
     periodicity of this recording (robust z-score), AND louder than usual. Because the

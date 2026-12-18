@@ -23,6 +23,7 @@ import logging
 from typing import Any, Dict, List, Optional, Sequence
 
 import pandas as pd
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 
 from .cli_utils import parse_with_config
@@ -69,6 +70,7 @@ def train(cfg: Config, features: Optional[pd.DataFrame] = None, save: bool = Tru
             rules = export_text(clf, feature_names=list(sel), max_depth=8)
             (cfg.paths.reports / f"{NAME}_rules.txt").write_text(rules)
             fig = Figure(figsize=(18, 8), constrained_layout=True)
+            FigureCanvasAgg(fig)          # sklearn's plot_tree asks the canvas for a renderer
             ax = fig.subplots()
             plot_tree(clf, feature_names=list(sel), class_names=list(classes), filled=True,
                       rounded=True, max_depth=4, fontsize=7, ax=ax, impurity=False)

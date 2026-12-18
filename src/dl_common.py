@@ -75,7 +75,7 @@ class ArrayDataset(Dataset):
 
     def __init__(self, X: np.ndarray, y: np.ndarray):
         self.X = torch.from_numpy(np.ascontiguousarray(X, dtype=np.float32))
-        self.y = torch.from_numpy(np.asarray(y, dtype=np.int64))
+        self.y = torch.from_numpy(np.array(y, dtype=np.int64))
 
     def __len__(self) -> int:
         return int(self.y.shape[0])
