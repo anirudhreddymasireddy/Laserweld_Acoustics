@@ -14,6 +14,7 @@ python main.py features
 python main.py assess            # explains what the data can (not) support
 python main.py train --models decision_tree random_forest xgboost anomaly
 python main.py explain
+python main.py power-cv          # train on other laser powers, test on the held-out one
 python main.py compare
 
 # Software test with SYNTHETIC data (never report these results as welding performance)
@@ -71,6 +72,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--models", nargs="+", default=list(P.ALL_MODELS), choices=list(P.ALL_MODELS))
     add("explain", "feature importance and SHAP for trained tree models")
     add("compare", "model comparison table")
+    p = add("power-cv", "leave-one-power-out evaluation (train on other powers, test on one)")
+    p.add_argument("--model", default="random_forest", choices=["random_forest", "decision_tree", "xgboost"])
     p = add("compare-groups", "compare feature families (e.g. MFCC vs LFCC) with grouped CV")
     p = add("all", "run every stage")
     p.add_argument("--models", nargs="+", default=list(P.ALL_MODELS), choices=list(P.ALL_MODELS))
@@ -127,6 +130,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             P.stage_explain(cfg)
         elif cmd == "compare":
             P.stage_compare(cfg)
+        elif cmd == "power-cv":
+            P.stage_power_cv(cfg, args.model)
         elif cmd == "compare-groups":
             from src.train_random_forest import compare_feature_groups
             print(compare_feature_groups(cfg).to_string(index=False))

@@ -108,9 +108,19 @@ def test_short_recording_and_sample_rate_expectations(tmp_path):
     assert any("differs from expected" in i for i in rep["issues"])
 
 
-def test_rate_above_apollo_maximum_is_flagged(tmp_path):
+def test_rate_above_a_configured_hardware_maximum_is_flagged(tmp_path):
     rec = load_audio(_write(tmp_path / "hi.wav", tone(500, 0.3, 1.0, 96_000), 96_000))
-    assert any("exceeds" in i for i in inspect_recording(rec, Config())["issues"])
+    cfg = Config()
+    cfg.hardware.apollo_max_sample_rate_hz = 45_000.0
+    assert any("exceeds" in i for i in inspect_recording(rec, cfg)["issues"])
+
+
+def test_no_hardware_maximum_is_assumed_by_default(tmp_path):
+    """The first real recordings use 51 200 Hz (above the 45 kS/s that was first assumed)."""
+    rec = load_audio(_write(tmp_path / "r.wav", tone(500, 0.3, 2.0, 51_200), 51_200))
+    rep = inspect_recording(rec, Config())
+    assert rep["issues"] == [] and rep["usable"] is True
+    assert rep["nyquist_hz"] == 25_600 and rep["effective_bandwidth_hz"] == pytest.approx(23_040)
 
 
 def test_effective_bandwidth_reported(tmp_path):

@@ -186,7 +186,7 @@ def test_draft_reads_experiment_groups_and_counts_independent_groups(tmp_path):
     meta, review = draft_metadata(root)
     assert review.empty
     m = meta.set_index("filename")
-    assert m.loc[names[0], "group_id"] == m.loc[names[1], "group_id"] == "EXP-201"
+    assert m.loc[names[0], "group_id"] == m.loc[names[1], "group_id"] == "EXP-201@500W"
     assert sorted(meta["labels"]) == ["normal", "normal", "out_of_focus", "overline"]
     assert class_power_table(meta).loc["normal", "500 W"] == 2            # recordings
     assert class_power_table(meta, unit="group").loc["normal", "500 W"] == 1   # one experiment

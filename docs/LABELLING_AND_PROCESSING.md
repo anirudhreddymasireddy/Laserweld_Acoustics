@@ -31,32 +31,40 @@ python -m src.inventory /path/to/data --peek        # also show the first lines 
 It prints and saves `inventory_report.txt`: file types and counts, folder layout, example names and, for WAV files,
 sampling rate, channels, bit depth and duration. Read it before sharing, since it contains file names.
 
-## 3. Get the WAV files out of the Apollo / SINUS software
+## 3. The file format
 
-The code reads WAV files (also FLAC, AIFF, OGG). It cannot read the Apollo native format, and no Apollo interface is
-assumed. Export every recording to **WAV** from the Apollo software first (see
-[IMPORTING_APOLLO_RECORDINGS.md](IMPORTING_APOLLO_RECORDINGS.md) for what to check: sampling rate, scaling, no automatic
-normalisation, the microphone channel). If the software cannot export WAV, tell me what formats it offers.
+Your recordings are already WAV: **51 200 Hz, mono, 32-bit float, 2.0 s each** (from the inventory). The code reads WAV
+(also FLAC, AIFF, OGG) and takes the sampling rate from each file. If you ever add recordings in the acquisition software's
+own format, export them to WAV first (see [IMPORTING_APOLLO_RECORDINGS.md](IMPORTING_APOLLO_RECORDINGS.md)).
 
 ## 4. Put the files where the project expects them
 
-**Your layout works as it is.** Copy the folders below `Laser_audio/data/` (`500W`, `400W`, ...) into
+**Your layout works as it is.** Copy the folders below `Laser_audio/data/` (`250W`, `300W`, ...) into
 `laser-weld-acoustics/data/raw/`, keeping the sub-folders:
 
 ```
-data/raw/500W/successful/201/EXP-201_successful_500_030....wav        -> normal, 500 W, group EXP-201
-data/raw/500W/fail/over line/EXP-401_fail_500_015....wav              -> overline, 500 W, group EXP-401
-data/raw/500W/fail/out of focus/EXP-400_fail_500_001....wav           -> out_of_focus, 500 W, group EXP-400
+data/raw/500W/successful/201/EXP-201_successful_500_030EXP-201_...(9.09081).wav  -> normal, 500 W, group EXP-201@500W
+data/raw/500W/fail/over line/EXP-401_fail_500_004EXP-401_...(7.2211).wav        -> overline, 500 W, group EXP-401@500W
+data/raw/300W/fail/out of focus/EXP-400_fail_300_006EXP-400_...(1.51349).wav    -> out_of_focus, 300 W, group EXP-400@300W
+data/raw/250W/successful/009/ExpID009_success_250_006ExpID009_...(0.008).wav    -> normal, 250 W, group EXP-9@250W
 ```
 
-The power comes from the `500W` folder, the condition from `successful` / `over line` / `out of focus`, and the
-experiment from `EXP-nnn` in the file name. `fail` alone is only a marker: a file under `fail` with no type, or a path
-that says both `fail` and `successful`, is listed for review instead of being labelled.
+The power comes from the `NNNW` folder, the condition from `successful` / `success` / `over line` / `out of focus`, and the
+experiment from `EXP-nnn`, `ExpID-nnn` or `ExpID0nn` in the file name. The recording ID is the shortened name
+(`EXP-201_successful_500_030`): the repeated base name, the timestamp and the `CH1_7929_BNC_1_(...)` tail are dropped.
+`fail` alone is only a marker: a file under `fail` with no type, or a path that says both `fail` and `successful`, is
+listed for review instead of being labelled.
 
 Other naming schemes work too, as long as the condition and power appear in the file or folder names:
 `500W_normal_01.wav`, `400W_out_of_focus_2mm_03.wav`, `300W/overline/run02.wav`.
 
-### What is a "group"?
+### What is a "group"? (read this: it decides what can be tested)
+
+In your data the same experiment number is reused at several powers (`EXP-201` at 300, 400 and 500 W; `EXP-400` and
+`EXP-401` likewise), and 250 W uses `ExpID009`, `ExpID-100`, ... Each power is its own run series, so **the group is the
+experiment at one power**, e.g. `EXP-201@500W`. The names are read as the same experiment whether written `EXP-9`,
+`ExpID009` or `exp_9`.
+
 
 Recordings from one experiment (all the `EXP-201` files) are very likely similar to each other: same plate, same setup,
 often consecutive pieces of one run. If some of them were used for training and others for testing, the test result would
@@ -68,8 +76,10 @@ Consequences:
 * What limits training is the number of **independent groups per class**, not the number of files. 30 files from one
   experiment still count as one. `assess` and the draft summary show both numbers.
 * A class needs at least 2 groups to be split at all, and the default minimum is 4 (`split.min_experiments_per_class`).
-  With fewer, training is refused with the reason. Then more independent experiments are needed (other plates, other days,
-  other powers); no code change can replace them.
+  With fewer, the standard training is refused with the reason. **Your failure classes have 3 groups each (300, 400, 500 W),
+  so the standard split will refuse them. Use leave-one-power-out instead** (next section): it trains on two powers and tests
+  on the third, for each power in turn, which is also the most useful question for this data (does it work at a power it
+  has not heard?). More independent experiments (other plates, other days) would be needed for a conventional split.
 * If the numbered files of one experiment are in fact separate, independent welds, say so and I will make each file its
   own group. The safe default is to keep an experiment together.
 
@@ -153,6 +163,17 @@ python main.py explain
 python main.py compare
 ```
 
+### Leave-one-power-out (for this dataset)
+
+```bash
+python main.py power-cv                     # random forest (default)
+python main.py power-cv --model decision_tree
+```
+
+For each laser power: train on all recordings at the other powers, test on that power. A power with only normal welds
+(250 W here) shows only the false-alarm rate. Results go to `reports/leave_one_power_out_<model>.{csv,md}`. They are
+exploratory: with three powers each fold trains on only two.
+
 ## 8. Design the recordings so power does not decide the result
 
 Laser power changes the sound a lot. If, for example, all failed welds were made at 300 W and all good welds at 500 W,
@@ -178,12 +199,14 @@ independent). Splits are by whole weld, so the held-out test welds are unseen ru
 
 ## Open questions
 
-1. **What exactly is "overline"** and how was it produced? (Beam moved off the seam, a second pass over an existing line,
-   something else?) It decides how the label is described and whether other labels apply.
-2. **What is one `EXP-nnn`, and what is one numbered file inside it?** One plate with 15 to 30 separate welds, or one
-   run cut into pieces? How many different EXP numbers exist per power and condition? (This sets how many independent
-   groups there are.)
-3. Were the failed welds inspected afterwards, and were they actually defective?
-4. Which focus offsets were used (size and direction)? Direction is not read from file names.
-5. Does every recording start with 0.5-1 s of background-only sound before the laser starts? (Needed for spectral noise
-   reduction; without it that step is skipped.)
+1. **What is the number in brackets** at the end of every file name, e.g. `(9.09081)`, `(0.00836206)`? If it is a per-file
+   scaling or gain factor, the WAV amplitudes are normalised per file and must be rescaled before levels are compared.
+2. **Which device recorded this?** The files are 51.2 kS/s; the Apollo maximum was quoted as 45 kS/s.
+3. **What is one 2.0 s file?** One complete weld pass, or a cut-out of a longer run? Does it contain quiet stretches before
+   and after the weld (needed for the machine-noise cleaning)? The first overview plots will show this.
+4. **What exactly is "overline"** and how was it produced? Which focus offset was used for "out of focus" (size and
+   direction; direction is not read from names)?
+5. **Why does 250 W have only successful welds** (4 experiments with 5 files each)? Are failures planned at 250 W?
+6. Were the failed welds inspected afterwards, and were they actually defective?
+7. Are the numbered files within one experiment and power consecutive passes on the same plate? (Assumed here; that is why
+   they form one group.)

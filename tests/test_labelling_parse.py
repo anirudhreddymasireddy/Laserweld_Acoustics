@@ -1,5 +1,7 @@
 """Filename / folder parsing. Standard library only (no numpy, pandas or audio needed)."""
 
+import re
+
 import pytest
 
 from src.labelling import (
@@ -8,6 +10,7 @@ from src.labelling import (
     keyword_hits,
     parse_directory,
     parse_path,
+    short_id,
 )
 
 RULES = LabelRules(group_patterns=[])          # file names below carry no experiment id
@@ -134,10 +137,11 @@ def test_same_stem_with_different_extensions_still_gets_unique_ids(tmp_path):
 # ------------------------------------------------------- the real folder layout
 USER_LAYOUT = [
     ("500W/successful/201/EXP-201_successful_500_030EXP-201_successful_500_0.wav",
-     "normal", "EXP-201"),
-    ("500W/fail/over line/EXP-401_fail_500_015EXP-401_fail_500_01.wav", "overline", "EXP-401"),
+     "normal", "EXP-201@500W"),
+    ("500W/fail/over line/EXP-401_fail_500_015EXP-401_fail_500_01.wav", "overline",
+     "EXP-401@500W"),
     ("500W/fail/out of focus/EXP-400_fail_500_001EXP-400_fail_500_00.wav",
-     "out_of_focus", "EXP-400"),
+     "out_of_focus", "EXP-400@500W"),
 ]
 
 
@@ -149,9 +153,14 @@ def test_user_folder_layout(path, label, group):
 
 
 def test_group_id_is_normalised():
-    assert parse_path("500W_normal_exp_7.wav", GROUP_RULES).group_id == "EXP-7"
-    assert parse_path("500W_normal_EXP 12.wav", GROUP_RULES).group_id == "EXP-12"
-    assert parse_path("500W_normal_exp-12_exp_12.wav", GROUP_RULES).group_id == "EXP-12"
+    assert parse_path("500W_normal_exp_7.wav", GROUP_RULES).group_id == "EXP-7@500W"
+    assert parse_path("500W_normal_EXP 12.wav", GROUP_RULES).group_id == "EXP-12@500W"
+    assert parse_path("500W_normal_exp-12_exp_12.wav", GROUP_RULES).group_id == "EXP-12@500W"
+    assert parse_path("400W_normal_ExpID009.wav", GROUP_RULES).group_id == "EXP-9@400W"
+    assert parse_path("400W_normal_EXP-9.wav", GROUP_RULES).group_id == "EXP-9@400W"   # same id
+    no_power = LabelRules(group_include_power=False)
+    assert parse_path("500W_normal_exp-12.wav", no_power).group_id == "EXP-12"
+    assert parse_path("normal_exp-12.wav", GROUP_RULES).group_id == "EXP-12"   # power unknown
 
 
 def test_missing_or_conflicting_experiment_id_is_flagged():
@@ -197,7 +206,7 @@ def _path(power, exp, cond):
 def test_any_power_and_experiment(power, exp, cond, label):
     p = parse_path(_path(power, exp, cond), GROUP_RULES)
     assert p.labels == [label] and p.power_w == float(power)
-    assert p.group_id == "EXP-" + exp.split("-")[-1].split("_")[-1]
+    assert p.group_id == f"EXP-{int(re.search(r'[0-9]+', exp).group())}@{power}W"
     assert p.status == "ok" and p.problems == []
 
 
@@ -205,3 +214,45 @@ def test_power_range_is_configurable_for_other_machines():
     assert parse_path("8000W_normal.wav", RULES).power_w is None                 # outside default
     wide = LabelRules(group_patterns=[], power_range_w=(50.0, 20000.0))
     assert parse_path("8000W_normal.wav", wide).power_w == 8000.0
+
+
+# --------------------------------------------- the real file names (from the inventory)
+REAL = [
+    ("250W/successful/009/ExpID009_success_250_006ExpID009_success_250_006_15.12.2026 14_51_27_"
+     "CH1_7929_BNC_1_(0.00836206).wav", "ExpID009_success_250_006", "normal", 250.0, "EXP-9@250W"),
+    ("250W/successful/100/ExpID-100_successful_250_004ExpID-100_successful_250_004_16.12.2026 "
+     "09_40_27_CH1_7929_BNC_1_(3.70249).wav", "ExpID-100_successful_250_004", "normal", 250.0,
+     "EXP-100@250W"),
+    ("300W/fail/out of focus/EXP-400_fail_300_006EXP-400_fail_300_006_16.12.2026 11_23_11_"
+     "CH1_7929_BNC_1_(1.51349).wav", "EXP-400_fail_300_006", "out_of_focus", 300.0,
+     "EXP-400@300W"),
+    ("400W/fail/over line/EXP-401_fail_400_006EXP-401_fail_400_006_16.12.2026 11_02_09_"
+     "CH1_7929_BNC_1_(5.72587).wav", "EXP-401_fail_400_006", "overline", 400.0, "EXP-401@400W"),
+    ("500W/successful/201/EXP-201_successful_500_030EXP-201_successful_500_030_16.12.2026 "
+     "10_20_32_CH1_7929_BNC_1_(9.09081).wav", "EXP-201_successful_500_030", "normal", 500.0,
+     "EXP-201@500W"),
+]
+
+
+@pytest.mark.parametrize("path,rec_id,label,power,group", REAL)
+def test_real_file_names(path, rec_id, label, power, group):
+    p = parse_path(path, GROUP_RULES)
+    assert p.experiment_id == rec_id
+    assert p.labels == [label] and p.power_w == power and p.group_id == group
+    assert p.status == "ok" and p.problems == [] and p.focus_mm is None
+
+
+def test_the_same_experiment_number_at_different_powers_is_a_different_group():
+    groups = {parse_path(f"{w}W/successful/201/EXP-201_successful_{w}_001.wav",
+                         GROUP_RULES).group_id for w in (300, 400, 500)}
+    assert groups == {"EXP-201@300W", "EXP-201@400W", "EXP-201@500W"}
+
+
+def test_short_id():
+    assert short_id("SERIES_007SERIES_007_16.12.2026 10_20_32_CH1") == "SERIES_007"
+    assert short_id("A_007A_007_16.12.2026") == "A_007A_007_16.12.2026"   # repeat < 8 chars: kept
+    assert short_id("EXP-201_successful_500_030EXP-201_successful_500_030_x") == \
+        "EXP-201_successful_500_030"
+    assert short_id("500W_normal_01") == "500W_normal_01"          # no repeat: unchanged
+    assert short_id("abc") == "abc" and short_id("") == ""
+    assert short_id("1234567812345678") == "12345678"

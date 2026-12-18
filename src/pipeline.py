@@ -291,6 +291,20 @@ def stage_explain(cfg: Config) -> Dict[str, Any]:
     return out
 
 
+def stage_power_cv(cfg: Config, model: str = "random_forest") -> Dict[str, Any]:
+    """Leave-one-power-out evaluation (see ``power_cv``)."""
+    from .power_cv import leave_one_power_out
+    feats = load_features(cfg.paths.features_csv)
+    res = leave_one_power_out(cfg, feats, model)
+    show = res["table"]
+    keep = [c for c in show.columns if not c.startswith("recall_") or c == "recall_not_normal"]
+    _say(show[keep].round(3).to_string(index=False))
+    for s in res["skipped"]:
+        _say(f"skipped {s['held_out_power_w']:g} W: {s['reason']}")
+    _say(f"\nsaved: {cfg.paths.reports / f'leave_one_power_out_{model}.md'}")
+    return res
+
+
 def stage_compare(cfg: Config) -> pd.DataFrame:
     df, csv, md = write_comparison(cfg.paths.reports)
     _say(f"comparison: {csv}, {md}")
@@ -322,5 +336,5 @@ def stage_all(cfg: Config, models: Sequence[str] = ALL_MODELS, overwrite: bool =
 __all__: List[str] = [
     "ALL_MODELS", "stage_init", "stage_label_draft", "stage_synth", "stage_inspect", "stage_clean", "stage_window",
     "stage_features", "stage_spectrograms", "stage_assess", "stage_train", "stage_explain",
-    "stage_compare", "stage_all", "feature_columns",
+    "stage_compare", "stage_power_cv", "stage_all", "feature_columns",
 ]

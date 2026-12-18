@@ -5,7 +5,7 @@
 | # | Assumption | Where | Why it matters |
 |---|---|---|---|
 | A1 | The sampling rate of each recording is the one stored in its file. | `data_loader` | Never assumed; flagged if above the stated Apollo maximum (45 kS/s). |
-| A2 | Only the lowest **90 %** of Nyquist is trusted (`hardware.anti_alias_guard_fraction`). At 45 kS/s: 20.25 kHz of 22.5 kHz. | `config.HardwareConfig` | The Apollo anti-aliasing filter response is unknown. Set 1.0 only if the manufacturer confirms a flat response to Nyquist. |
+| A2 | Only the lowest **90 %** of Nyquist is trusted (`hardware.anti_alias_guard_fraction`). At 51.2 kS/s: 23.04 kHz of 25.6 kHz. | `config.HardwareConfig` | The Apollo anti-aliasing filter response is unknown. Set 1.0 only if the manufacturer confirms a flat response to Nyquist. |
 | A3 | The microphone's ~100 kHz capability does **not** extend the usable band beyond Nyquist at the recorded rate. | `HardwareConfig.effective_bandwidth_hz` | Frequencies above Nyquist do not exist in the data (and any energy there that was not filtered before sampling is aliased into the band). |
 | A4 | Microphone bandwidth is not known (`microphone_bandwidth_hz = None`). | config | Must be verified from the datasheet. |
 | A5 | WAV values are in arbitrary units. | everywhere | Absolute levels are comparable only within one fixed gain/calibration setup. |
@@ -20,8 +20,23 @@
 | A14 | Voices are detected as voiced speech (periodic at 75-400 Hz, unusual for that recording). Detected stretches are excluded, not erased. | `interference` | Heuristic, not tuned on real recordings; misses whispering and quiet talking under loud welding. Needs checking by listening. |
 | A15 | Machine noise is stationary enough to be described by one profile built from the quiet stretches before and after the weld. | `noise_reduction` | A warning appears when before and after differ by more than 6 dB. |
 
+## A2. What the first real recordings show (from the folder inventory)
+
+* 200 WAV files, 78 MB; **every sampled file is 2.0 s, 51 200 Hz, mono, 32-bit float**.
+* Powers 250, 300, 400 and 500 W. Conditions: `successful` (all powers), `fail/out of focus` and `fail/over line`
+  (300, 400, 500 W only; 15 files each).
+* The same experiment number is reused across powers (EXP-201 at 300, 400 and 500 W; 250 W uses ExpID009/100/200/201 with
+  5 files each). **Therefore the independent unit is the experiment at one power ("EXP-201@500W")**, and each failure class
+  has only three groups (one per power).
+* File names carry a repeated base name, a timestamp and `CH1_7929_BNC_1_(x)`. The meaning of the number in brackets is not
+  known (see below).
+
 ## B. Unresolved hardware / acquisition questions
 
+0. **Which device recorded this?** The files are 51 200 Hz and named `CH1_7929_BNC_1_(...)`; the Apollo maximum was quoted as
+   45 kS/s. And **what is the number in brackets** at the end of every file name (0.008 ... 9.09)? If it is a per-file scaling
+   or gain factor, the WAV amplitudes are normalised per file and absolute levels cannot be compared between files until it
+   is applied. This must be answered before amplitude features are trusted.
 1. **Microphone:** model, datasheet frequency response (and tolerance), sensitivity, maximum SPL, polarisation/phantom
    power, orientation, distance and angle to the weld, windshield, mounting (airborne vs. contact?).
 2. **Calibration:** is there a calibrator recording? What does +/-1.0 in the exported WAV correspond to?

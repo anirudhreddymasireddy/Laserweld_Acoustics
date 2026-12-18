@@ -23,9 +23,15 @@ focus_patterns:
 failure_markers: [fail, failed, failure]
 
 # Experiment id (one capture group). All recordings of one experiment form ONE group that is
-# never split between training and test data. Examples read: EXP-201, exp_7, EXP 12
+# never split between training and test data. Examples read: EXP-201, ExpID009, exp_7, EXP 12
+# (ExpID009 and EXP-9 are the same id).
 group_patterns:
-  - '(?i)(EXP[-_ ]?\d+)'
+  - '(?i)(EXP(?:ID)?[-_ ]?\d+)'
+
+# The same experiment number is reused at several laser powers, and each power is a separate
+# run series, so the group is "EXP-201@500W". Set false if one experiment number really is
+# one physical experiment across all powers.
+group_include_power: true
 
 power_range_w: [50, 6000]       # values outside are ignored and listed for review
 focus_range_mm: [0, 50]

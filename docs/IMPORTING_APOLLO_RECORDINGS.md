@@ -12,8 +12,10 @@
    microphone position and gain). The spectral noise-reduction methods need it; without it they are skipped
    (the log says so).
 2. Export each recording as an uncompressed **WAV** file (FLAC/AIFF/OGG are also readable). One weld per file.
-3. **Check:** the exported file's sampling rate. The code reads it from the file and never assumes 45 kS/s.
-   The Apollo maximum is stated as 45 kS/s, so a file reporting anything higher suggests the export resampled
+3. **Check:** the exported file's sampling rate. The code reads it from the file and never assumes one. The first
+   recordings are 51 200 Hz, 32-bit float, mono, so the rate is not the 45 kS/s that was first quoted for the Apollo; find
+   out which device and which setting produced it. If a hardware maximum is known, set `hardware.apollo_max_sample_rate_hz`
+   and the loader will flag files above it (a file reporting a higher rate suggests the export resampled
    the data; the loader flags this.
 4. **Check:** bit depth and scaling. Find out what a full-scale WAV value (+/-1.0) corresponds to
    (volts at the input? pascals after calibration?). Until that is known, amplitudes are in arbitrary units and

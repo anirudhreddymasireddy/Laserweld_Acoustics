@@ -78,7 +78,9 @@ class HardwareConfig:
     # Nominal setting; the REAL value per weld must be stored in metadata.csv.
     nominal_laser_power_w: float = 500.0
     daq: str = "SINUS Apollo Box"
-    apollo_max_sample_rate_hz: float = 45_000.0
+    # Highest sampling rate the acquisition hardware supports. The first real recordings use
+    # 51 200 Hz, so no limit is assumed; set it once the hardware maximum is confirmed.
+    apollo_max_sample_rate_hz: Optional[float] = None
     # UNVERIFIED: microphone datasheet bandwidth (~100 kHz was quoted). The
     # usable bandwidth is limited by the DAQ sample rate, not the microphone.
     microphone_bandwidth_hz: Optional[float] = None

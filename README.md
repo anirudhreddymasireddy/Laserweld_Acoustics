@@ -3,7 +3,7 @@
 Acoustic monitoring of laser welding with machine learning.
 
 A modular Python research platform for analysing microphone recordings of laser welding
-(TRUMPF TruLaser Station 5005, ~500 W, SINUS Apollo Box, up to 45 kS/s): inspection, noise handling,
+(TRUMPF TruLaser Station 5005, 250-500 W, SINUS Apollo Box; the first recordings are 51.2 kS/s): inspection, noise handling,
 windowing, feature extraction, anomaly detection, classification, evaluation, explainability, a Streamlit dashboard
 and a clean path towards later real-time use.
 
@@ -16,7 +16,7 @@ and a clean path towards later real-time use.
 | | |
 |---|---|
 | Code | ~7,800 lines in `src/`, `main.py`, `dashboard/`; ~2,700 lines of tests (~225 test functions). |
-| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed, and the 95 standard-library-only tests (`test_labelling_parse.py`, `test_inventory.py`, `test_interference_intervals.py`) were run and pass. Everything that needs numpy, pandas, scikit-learn or PyTorch is untested. |
+| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed, and the 102 standard-library-only tests (`test_labelling_parse.py`, `test_inventory.py`, `test_interference_intervals.py`) were run and pass. Everything that needs numpy, pandas, scikit-learn or PyTorch is untested. |
 | **Not yet executed** | The development sandbox had **no network access**, so NumPy, SciPy, librosa, scikit-learn, PyTorch etc. could not be installed. **The test suite and all numerical code have never been run.** Expect some first-run failures (tolerances, library-version differences). |
 | First step for you | `pip install -r requirements.txt && pytest -x -q` and send me the failures; see [Testing](#testing). |
 | No results included | There are no example plots or evaluation reports in this repository, because producing them requires running the code. Section [Quick start](#quick-start-synthetic-data) generates them from **synthetic** data (software test only). No result has been produced from real welds. |
@@ -39,8 +39,8 @@ and a clean path towards later real-time use.
   With few welds the weld-level numbers are very uncertain.
 * **Synthetic data are labelled as such** everywhere (files, metadata, models, reports, dashboard) and are never mixed
   with real data.
-* **Sampling rate is read from every file.** Nyquist is 22.5 kHz at 45 kS/s; features and plots never use content above
-  the *effective bandwidth* (Nyquist x anti-alias guard, default 0.9 -> 20.25 kHz). The microphone's ~100 kHz capability
+* **Sampling rate is read from every file.** The first recordings are 51 200 Hz (Nyquist 25.6 kHz); features and plots
+  never use content above the *effective bandwidth* (Nyquist x anti-alias guard, default 0.9 -> 23.04 kHz). The microphone's ~100 kHz capability
   cannot extend the band beyond what the recorded rate carries.
 
 ## Install
@@ -166,6 +166,7 @@ without changing the data schema.
 | `explainability.py` | importance plots, permutation importance, SHAP | model bundle -> CSV/PNG | `python main.py explain` |
 | `inference.py` | batch analysis of a new file; streaming scaffold | file -> `InferenceResult` | `python -m src.inference rec.wav` |
 | `inventory.py` | read-only inventory of a recordings folder (file types, names, WAV headers); standard library only | folder -> `inventory_report.txt` | `python -m src.inventory /path/to/data` |
+| `power_cv.py` | leave-one-power-out evaluation: train on the other laser powers, test on the held-out one | features -> `leave_one_power_out_<model>.{csv,md}` | `python main.py power-cv` |
 | `interference.py` | voice (speech-like) detection, manual exclusion intervals, window exclusion; interval helpers use only the standard library | signal -> flagged intervals | `python main.py clean` |
 | `labelling.py` | draft metadata (labels, laser power, focus) from file/folder names, with a review list | folder -> `metadata_draft.csv`, `label_review.csv` | `python main.py label-draft` |
 | `synthetic_data.py` | clearly labelled synthetic recordings | -> `synthetic_demo/` | `python -m src.synthetic_data` |
@@ -276,5 +277,5 @@ Because the suite has not been run yet (see Status), treat first failures as exp
 * Window labels are weak; weld-level metrics rest on few welds.
 * The weld-interval detector, noise-reference finder and mains detector are heuristics.
 * Hardware properties (anti-aliasing, calibration, microphone response) are unknown; see the open-questions document.
-* CNN training holds all windows in RAM (a 0.5 s window at 45 kS/s is ~90 KB as float32).
+* CNN training holds all windows in RAM (a 0.5 s window at 51.2 kS/s is ~100 KB as float32).
 * No deep-learning denoising, transformers or pretrained audio models in this first version, by design.

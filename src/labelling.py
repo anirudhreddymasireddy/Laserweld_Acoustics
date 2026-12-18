@@ -88,7 +88,11 @@ class LabelRules:
     failure_markers: List[str] = field(default_factory=lambda: ["fail", "failed", "failure"])
     # Experiment ID read from the path (one capture group). All recordings of one experiment
     # form ONE group that is never split between training and test data.
-    group_patterns: List[str] = field(default_factory=lambda: [r"(?i)(EXP[-_ ]?\d+)"])
+    group_patterns: List[str] = field(
+        default_factory=lambda: [r"(?i)(EXP(?:ID)?[-_ ]?\d+)"])    # EXP-201, ExpID009, exp_7
+    # The same experiment number can be repeated at several laser powers (EXP-201 at 300, 400
+    # and 500 W). Each power is a separate series, so by default the group is "EXP-201@500W".
+    group_include_power: bool = True
 
     def __post_init__(self) -> None:
         self.validate()
@@ -175,6 +179,23 @@ class FileParse:
 # --------------------------------------------------------------------------- #
 # Parsing
 # --------------------------------------------------------------------------- #
+def short_id(stem: str) -> str:
+    """Readable recording ID. Some exporters repeat the base name (``A_007A_007_<date>_...``);
+    the repeated part and everything after it is dropped. Names without such a repeat are
+    returned unchanged."""
+    for n in range(8, len(stem) // 2 + 1):
+        if stem[:n] == stem[n:2 * n]:
+            return stem[:n]
+    return stem
+
+
+def _normalise_group(text: str) -> str:
+    m = re.fullmatch(r"(?i)exp(?:id)?[-_ ]?(\d+)", text.strip())
+    if m:
+        return f"EXP-{int(m.group(1))}"                 # ExpID009 and EXP-9 are the same id
+    return re.sub(r"[-_ ]+", "-", text.strip()).upper()
+
+
 def keyword_hits(part: str, lookup: Dict[str, str]) -> List[Tuple[str, str]]:
     """(label, keyword) for every keyword found in one path part."""
     words = [w.lower() for w in re.findall(r"[A-Za-z]+", part)]
@@ -246,8 +267,7 @@ def parse_path(rel_path: str, rules: LabelRules) -> FileParse:
         problems[:] = ["marked as a failure, but no failure type keyword found "
                        "(add the type to the folder or file name, or to the rules)"]
 
-    groups = sorted({re.sub(r"[-_ ]+", "-", g).upper()
-                     for g in _strings(parts, rules.group_patterns)})
+    groups = sorted({_normalise_group(g) for g in _strings(parts, rules.group_patterns)})
     group: Optional[str] = None
     if len(groups) == 1:
         group = groups[0]
@@ -280,7 +300,9 @@ def parse_path(rel_path: str, rules: LabelRules) -> FileParse:
     elif len(f_in) > 1:
         problems.append(f"conflicting focus values {f_in} mm; left empty")
 
-    return FileParse(rel_path=str(rel), experiment_id=rel.stem, labels=labels,
+    if group is not None and rules.group_include_power and power is not None:
+        group = f"{group}@{power:g}W"
+    return FileParse(rel_path=str(rel), experiment_id=short_id(rel.stem), labels=labels,
                      matched_keywords=kws, power_w=power, focus_mm=focus, group_id=group,
                      status=status, problems=problems)
 
