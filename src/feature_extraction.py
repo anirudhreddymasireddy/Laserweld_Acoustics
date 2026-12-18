@@ -509,11 +509,14 @@ def extract_features(table: pd.DataFrame, cfg: Optional[Config] = None,
 def extract_features_from_signal(x: np.ndarray, fs: float, cfg: Optional[Config] = None,
                                  experiment_id: str = "recording",
                                  weld_interval: Optional[WeldInterval] = None,
-                                 row: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
-    """Segment and featurise an in-memory signal (used by inference)."""
+                                 row: Optional[Dict[str, Any]] = None,
+                                 excluded: Optional[Sequence[Any]] = None) -> pd.DataFrame:
+    """Segment and featurise an in-memory signal (used by inference). ``excluded`` holds
+    flagged stretches ``(start_s, end_s, reason)``."""
     cfg = cfg or default_config()
     table = window_table_from_signal(x.size, fs, experiment_id, cfg.segmentation,
-                                     weld_interval, row)
+                                     weld_interval, row, excluded,
+                                     cfg.interference.window_overlap_fraction)
     if table.empty:
         return pd.DataFrame()
     return sanitize_features(extract_recording_features(x, fs, table, cfg))

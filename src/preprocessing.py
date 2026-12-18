@@ -83,7 +83,8 @@ def clean_recording(rec: AudioRecording, row: Optional[Dict[str, Any]],
         resampled_from, fs = fs, float(target)
     wi = resolve_weld_interval(x, fs, row, cfg.segmentation)
     result: NoiseReductionResult = reduce_noise(
-        x, fs, cfg.noise, row=row, signal_interval_s=(wi.start_s, wi.end_s))
+        x, fs, cfg.noise, row=row, signal_interval_s=(wi.start_s, wi.end_s),
+        ic=cfg.interference)
     return {"original": x, "cleaned": result.samples, "sample_rate": fs,
             "result": result, "resampled_from": resampled_from, "weld_interval": wi}
 
@@ -144,6 +145,11 @@ def process_dataset(meta: pd.DataFrame, cfg: Optional[Config] = None,
                      raw_sample_rate_hz=rec.sample_rate,
                      processing=res.method_summary,
                      noise_reference=res.noise_reference_source,
+                     noise_stretches=len(res.noise_intervals_s),
+                     machine_noise_change_db=res.reference_difference_db,
+                     voices_flagged=len(res.interference_intervals_s),
+                     voices_flagged_s=round(sum(b - a for a, b, _ in
+                                                res.interference_intervals_s), 3),
                      snr_db_before=res.snr_db_before, snr_db_after=res.snr_db_after,
                      description=res.description().replace("\n", " || "))
         rows.append(entry)

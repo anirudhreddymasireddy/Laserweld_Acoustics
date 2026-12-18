@@ -167,7 +167,7 @@ if result is not None:
             st.dataframe(d[["start_s", "end_s", f"{m}_pred", f"{m}_confidence"]],
                          use_container_width=True)
         if "anomaly_score" in result.windows:
-            w = result.windows[result.windows["phase"] == "weld"]
+            w = result.windows[(result.windows["phase"] == "weld") & ~result.windows["excluded"]]
             thr = float(result.windows["anomaly_threshold"].iloc[0])
             from src.anomaly_detection import detect_events
             evs = [(e["start_s"], e["end_s"]) for e in detect_events(

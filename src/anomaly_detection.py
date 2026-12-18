@@ -65,6 +65,7 @@ from .training_common import (
     load_features,
     save_model_bundle,
     selected_feature_names,
+    usable_windows,
     set_global_seed,
     with_group_col,
     write_assessment,
@@ -159,8 +160,7 @@ def split_for_anomaly(feat: pd.DataFrame, cfg: Config) -> AnomalySplit:
     """Group-level split described in the module docstring (a group is one experiment, or
     one recording when no ``group_id`` is given; recordings never straddle partitions)."""
     sc = cfg.split
-    d = feat[feat["phase"] == sc.phase].copy() if "phase" in feat else feat.copy()
-    d = with_group_col(d)
+    d = with_group_col(usable_windows(feat, cfg).copy())
     exp = experiment_table(d, cfg)
     is_normal = exp["labels"].map(lambda s: parse_labels(s) == [NORMAL_LABEL])
     is_unlab = exp["n_labels"] == 0

@@ -137,6 +137,13 @@ def stage_clean(cfg: Config, overwrite: Optional[bool] = None) -> pd.DataFrame:
                          + "\n".join(str(e) for e in errors))
     log = process_dataset(meta, cfg, overwrite=overwrite)
     _say(log.groupby("status").size().to_string())
+    if "voices_flagged_s" in log:
+        hit = log[log["voices_flagged_s"].fillna(0) > 0]
+        if len(hit):
+            _say(f"\n{len(hit)} recording(s) contain stretches flagged as voices; their windows are "
+                 "excluded from training and scoring (audio unchanged). Please listen to them:")
+            for _, r in hit.iterrows():
+                _say(f"  {r['filename']}: {r['voices_flagged']} stretch(es), {r['voices_flagged_s']} s")
     return log
 
 
@@ -170,6 +177,10 @@ def stage_features(cfg: Config) -> pd.DataFrame:
         if "group_id" not in windows:
             windows["group_id"] = windows["experiment_id"]
         windows["group_id"] = windows["group_id"].astype(str)
+        windows["excluded"] = (windows["excluded"].fillna(False).astype(bool)
+                               if "excluded" in windows else False)
+        windows["exclusion_reason"] = (windows["exclusion_reason"].fillna("").astype(str)
+                                       if "exclusion_reason" in windows else "")
         windows["filename"] = windows["filename"].fillna("").astype(str)
         windows["channel"] = windows["channel"].fillna("").astype(str)
         windows["is_synthetic"] = windows["is_synthetic"].astype(bool)

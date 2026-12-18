@@ -44,6 +44,7 @@ import numpy as np
 import pandas as pd
 import soundfile as sf
 
+from .interference import parse_intervals
 from .config import (
     LABEL_SEPARATOR,
     UNLABELLED,
@@ -61,7 +62,7 @@ OPTIONAL_METADATA_COLUMNS = [
     "group_id", "labels", "label_source", "laser_power_w", "weld_speed_mm_s", "material",
     "shield_gas", "focus_position_mm", "sample_rate_hz", "channel",
     "weld_start_s", "weld_end_s", "noise_ref_start_s", "noise_ref_end_s",
-    "defect_onset_s", "defect_end_s", "is_synthetic", "notes",
+    "defect_onset_s", "defect_end_s", "exclude_intervals_s", "is_synthetic", "notes",
 ]
 NUMERIC_METADATA_COLUMNS = [
     "laser_power_w", "weld_speed_mm_s", "focus_position_mm", "sample_rate_hz",
@@ -369,7 +370,8 @@ def load_metadata(path: Union[str, Path]) -> pd.DataFrame:
     df["labels"] = df["labels"].fillna("").astype(str)
     df["is_synthetic"] = (df["is_synthetic"].astype(str).str.strip().str.lower()
                           .isin({"1", "true", "yes", "y", "t"}))
-    for col in ("label_source", "material", "shield_gas", "notes", "channel"):
+    for col in ("label_source", "material", "shield_gas", "notes", "channel",
+                "exclude_intervals_s"):
         df[col] = df[col].fillna("").astype(str)
     return df
 
@@ -437,6 +439,11 @@ def validate_metadata(meta: pd.DataFrame,
         ds, de = row.get("defect_onset_s"), row.get("defect_end_s")
         if pd.notna(ds) and pd.notna(de) and de < ds:
             issues.append(MetadataIssue("error", eid, "defect_end_s < defect_onset_s"))
+        excl: List[Any] = []
+        try:
+            excl = parse_intervals(row.get("exclude_intervals_s"))
+        except ValueError as exc:
+            issues.append(MetadataIssue("error", eid, f"exclude_intervals_s: {exc}"))
         if pd.notna(ds) and not any(lab in cfg.labels and lab != "normal" for lab in labels):
             issues.append(MetadataIssue(
                 "warning", eid, "defect_onset_s given but no defect label"))
@@ -458,6 +465,11 @@ def validate_metadata(meta: pd.DataFrame,
                     f"metadata sample_rate_hz={declared:g} but file says "
                     f"{info.samplerate} Hz (the FILE value is used)"))
             dur = info.frames / info.samplerate if info.samplerate else 0.0
+            for _a, _b in excl:
+                if _b > dur + 1e-6:
+                    issues.append(MetadataIssue(
+                        "error", eid, f"exclude_intervals_s ends at {_b:g}s, beyond file "
+                        f"duration {dur:.3f}s"))
             for col in ("weld_end_s", "noise_ref_end_s", "defect_onset_s"):
                 v = row.get(col)
                 if pd.notna(v) and v > dur + 1e-6:

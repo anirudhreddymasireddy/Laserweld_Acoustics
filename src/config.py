@@ -162,6 +162,12 @@ class NoiseConfig:
     # Noise reference
     noise_reference_min_s: float = 0.3
     noise_reference_margin_s: float = 0.05  # safety gap before weld onset
+    # Also use the quiet stretch AFTER the weld as noise reference (machine noise is then
+    # estimated from before and after the weld and applied to the whole recording).
+    use_trailing_reference: bool = True
+    # Warn when the machine noise before and after the weld differs by more than this
+    # (median absolute difference of the two power spectra, dB): the profile is an average.
+    reference_difference_warn_db: float = 6.0
     auto_noise_reference: bool = True
     auto_noise_frame_s: float = 0.05
     auto_noise_rms_ratio: float = 2.0       # leading frames <= ratio * floor
@@ -186,6 +192,29 @@ class NoiseConfig:
     report_retention_bands_hz: List[float] = field(
         default_factory=lambda: [0, 500, 1000, 2000, 4000, 8000, 12000, 16000, 22500]
     )
+
+
+@dataclass
+class InterferenceConfig:
+    """Detection of voices and other events that are not the weld (see interference.py).
+    Flagged stretches are excluded from noise references, training, evaluation and alarms;
+    the audio itself is not altered."""
+
+    enabled: bool = True
+    detect_speech: bool = True
+    frame_s: float = 0.032
+    f_low_hz: float = 70.0               # analysis band: voice fundamentals and low formants
+    f_high_hz: float = 1500.0
+    pitch_min_hz: float = 75.0
+    pitch_max_hz: float = 400.0
+    min_periodicity: float = 0.5         # normalised autocorrelation peak (1.0 = perfectly periodic)
+    z_periodicity: float = 4.0           # robust z-score against this recording's own frames
+    z_energy: float = 1.0
+    min_event_s: float = 0.15            # shorter blips are dropped
+    bridge_gap_s: float = 0.25           # gaps between syllables are bridged
+    margin_s: float = 0.1                # widen each event on both sides
+    window_overlap_fraction: float = 0.1  # a window is excluded if this much of it is flagged
+    exclude_flagged_windows: bool = True
 
 
 @dataclass
@@ -446,6 +475,7 @@ class Config:
     load: LoadConfig = field(default_factory=LoadConfig)
     preprocess: PreprocessConfig = field(default_factory=PreprocessConfig)
     noise: NoiseConfig = field(default_factory=NoiseConfig)
+    interference: InterferenceConfig = field(default_factory=InterferenceConfig)
     segmentation: SegmentationConfig = field(default_factory=SegmentationConfig)
     features: FeatureConfig = field(default_factory=FeatureConfig)
     spectrogram: SpectrogramConfig = field(default_factory=SpectrogramConfig)

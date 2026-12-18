@@ -48,6 +48,7 @@ from .feature_extraction import (
     extract_features_from_signal,
     window_features,
 )
+from .interference import MANUAL_REASON, label_intervals, parse_intervals
 from .noise_reduction import NoiseReductionResult
 from .preprocessing import clean_recording
 from .segmentation import (
@@ -134,6 +135,10 @@ class InferenceResult:
              f"Processing: {self.processing.method_summary}",
              f"Windows analysed: {int((self.windows['phase'] == 'weld').sum())} weld "
              f"of {len(self.windows)}"]
+        n_ex = int(self.windows["excluded"].sum()) if "excluded" in self.windows else 0
+        if n_ex:
+            L.append(f"{n_ex} window(s) excluded from alarms (voices or manual marks); see the "
+                     "processing log for the intervals.")
         if self.is_synthetic_model:
             L.append(SYNTHETIC_WARNING)
         L.append(self.disclaimer)
@@ -221,7 +226,7 @@ def _classifier_events(df: pd.DataFrame, name: str, classes: Sequence[str], cfg:
     """Events from a classifier: windows predicted 'not normal'."""
     if NORMAL_LABEL not in classes:
         return []
-    d = df[df["phase"] == "weld"].copy()
+    d = df[(df["phase"] == "weld") & ~df["excluded"]].copy()
     d["anomaly_score"] = 1.0 - d[f"{name}_proba_{NORMAL_LABEL}"]
     d["anomaly_flag"] = d[f"{name}_pred"] != NORMAL_LABEL
     evs = detect_events(d, "anomaly_flag", "anomaly_score", cfg.anomaly.min_consecutive_windows,
@@ -269,8 +274,17 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
     out = clean_recording(rec, row, use_cfg)
     fs = float(out["sample_rate"])
     name = experiment_id or (rec.path.stem if rec.path else "recording")
+    excluded = []
+    if use_cfg.interference.enabled and use_cfg.interference.exclude_flagged_windows:
+        excluded = list(out["result"].interference_intervals_s)
+        if row is not None:
+            try:
+                excluded += label_intervals(parse_intervals(row.get("exclude_intervals_s")),
+                                            MANUAL_REASON)
+            except ValueError as exc:
+                warnings.append(f"exclude_intervals_s ignored: {exc}")
     feats = extract_features_from_signal(out["cleaned"], fs, use_cfg, name,
-                                         out["weld_interval"], row)
+                                         out["weld_interval"], row, excluded)
     if feats.empty:
         raise ValueError(f"recording shorter than one {use_cfg.segmentation.window_s}s window")
 
@@ -295,7 +309,7 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
                 table["anomaly_flag"] = sc["anomaly_flag"]
                 table["anomaly_event"] = sc["anomaly_event"]
                 table["anomaly_threshold"] = b["threshold"]
-                w = table[table["phase"] == "weld"]
+                w = table[(table["phase"] == "weld") & ~table["excluded"]]
                 for e in detect_events(w, "anomaly_flag", "anomaly_score",
                                        use_cfg.anomaly.min_consecutive_windows,
                                        use_cfg.anomaly.max_gap_windows):

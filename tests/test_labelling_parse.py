@@ -178,3 +178,30 @@ def test_failure_marker_is_not_a_label_and_validates():
         LabelRules(group_patterns=[r"EXP\d+"])
     assert parse_path("500W_overline.wav", LabelRules(failure_markers=[],
                                                       group_patterns=[])).problems == []
+
+
+# -------------------------------------------- any laser power, any experiment number
+def _path(power, exp, cond):
+    if cond == "successful":
+        return f"{power}W/successful/{exp}_successful_{power}_007.wav"
+    return f"{power}W/fail/{cond}/{exp}_fail_{power}_007{exp}_fail_{power}_00.wav"
+
+
+@pytest.mark.parametrize("power", [100, 250, 300, 350, 400, 450, 500, 600, 750, 1000, 2000, 4000])
+@pytest.mark.parametrize("exp,cond,label", [
+    ("EXP-1", "successful", "normal"),
+    ("EXP-201", "over line", "overline"),
+    ("EXP-1234", "out of focus", "out_of_focus"),
+    ("exp_77", "successful", "normal"),
+])
+def test_any_power_and_experiment(power, exp, cond, label):
+    p = parse_path(_path(power, exp, cond), GROUP_RULES)
+    assert p.labels == [label] and p.power_w == float(power)
+    assert p.group_id == "EXP-" + exp.split("-")[-1].split("_")[-1]
+    assert p.status == "ok" and p.problems == []
+
+
+def test_power_range_is_configurable_for_other_machines():
+    assert parse_path("8000W_normal.wav", RULES).power_w is None                 # outside default
+    wide = LabelRules(group_patterns=[], power_range_w=(50.0, 20000.0))
+    assert parse_path("8000W_normal.wav", wide).power_w == 8000.0

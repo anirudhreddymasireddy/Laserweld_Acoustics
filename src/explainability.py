@@ -33,7 +33,7 @@ from matplotlib.figure import Figure
 
 from .config import Config
 from .feature_extraction import feature_group_of
-from .training_common import resolve_single_label
+from .training_common import resolve_single_label, usable_windows
 
 logger = logging.getLogger(__name__)
 
@@ -202,9 +202,7 @@ def explain_bundle(bundle_path: Path, features: pd.DataFrame, cfg: Config,
     test_ids = set(bundle.get("test_experiments", []))
     if not test_ids:
         raise ValueError("bundle has no stored test experiments; retrain the model")
-    d = features[features["experiment_id"].isin(test_ids)].copy()
-    if "phase" in d:
-        d = d[d["phase"] == cfg.split.phase]
+    d = usable_windows(features[features["experiment_id"].isin(test_ids)], cfg).copy()
     d["y_label"] = d["labels"].map(lambda s: resolve_single_label(s, cfg.split.multilabel_policy))
     d = d[d["y_label"].isin(classes)]
     if d.empty:

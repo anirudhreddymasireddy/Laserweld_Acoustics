@@ -68,6 +68,15 @@ class InsufficientDataError(RuntimeError):
 GROUP_COL = "group_id"
 
 
+def usable_windows(df: pd.DataFrame, cfg: Config) -> pd.DataFrame:
+    """Windows of the configured phase (welding) that are not flagged as voice / manual
+    exclusion. Used for training, evaluation and the dataset assessment."""
+    d = df[df["phase"] == cfg.split.phase] if "phase" in df else df
+    if "excluded" in d and cfg.interference.exclude_flagged_windows:
+        d = d[~d["excluded"].fillna(False).astype(bool)]
+    return d
+
+
 def with_group_col(df: pd.DataFrame) -> pd.DataFrame:
     """Ensure a ``group_id`` column (the independent unit for all splits). A table
     without one treats every recording as its own group."""
@@ -89,6 +98,9 @@ def load_features(path: Path) -> pd.DataFrame:
     df = with_group_col(df)
     df[GROUP_COL] = df[GROUP_COL].astype(str)
     df["labels"] = df["labels"].fillna("").astype(str)
+    df["excluded"] = df["excluded"].fillna(False).astype(bool) if "excluded" in df else False
+    df["exclusion_reason"] = (df["exclusion_reason"].fillna("").astype(str)
+                              if "exclusion_reason" in df else "")
     if "is_synthetic" in df:
         df["is_synthetic"] = df["is_synthetic"].astype(bool)
     return df
@@ -238,8 +250,14 @@ def assess_dataset(df: pd.DataFrame, cfg: Optional[Config] = None) -> DatasetAss
         a.supervised_blockers.append("feature table is empty")
         a.anomaly_blockers.append("feature table is empty")
         return a
-    d = df[df["phase"] == sc.phase] if "phase" in df else df
+    d = usable_windows(df, cfg)
     a.n_windows = int(len(d))
+    in_phase = df[df["phase"] == sc.phase] if "phase" in df else df
+    if "excluded" in in_phase and in_phase["excluded"].fillna(False).astype(bool).any():
+        ex = in_phase[in_phase["excluded"].fillna(False).astype(bool)]
+        why = ex["exclusion_reason"].value_counts().to_dict()
+        a.notes.append(f"{len(ex)} of {len(in_phase)} welding windows are excluded (voices or "
+                       f"manual marks: {why}); they are not used for training or evaluation.")
     exp = experiment_table(d, cfg)
     a.n_experiments = int(len(exp))
     a.n_recordings = int(d["experiment_id"].nunique())
@@ -443,7 +461,7 @@ def prepare_supervised_table(df: pd.DataFrame, cfg: Config,
         raise InsufficientDataError(
             "Supervised training is not supported by this dataset:\n- "
             + "\n- ".join(assessment.supervised_blockers))
-    d = df[df["phase"] == cfg.split.phase].copy() if "phase" in df else df.copy()
+    d = usable_windows(df, cfg).copy()
     d["y_label"] = d["labels"].map(lambda s: resolve_single_label(s, cfg.split.multilabel_policy))
     d = d[d["y_label"].isin(assessment.eligible_classes)].copy()
     return d, list(assessment.eligible_classes)

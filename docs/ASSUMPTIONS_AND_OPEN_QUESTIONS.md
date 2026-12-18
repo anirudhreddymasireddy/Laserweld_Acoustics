@@ -17,6 +17,8 @@
 | A11 | Synthetic and real data are never mixed in one model. | `training_common.assess_dataset` | Prevents misleading results. |
 | A12 | Mel scaling is not assumed better than linear frequency. | features, 2D CNN | MFCC and LFCC are both computed; `main.py compare-groups` compares them. |
 | A13 | Python 3.11 with current releases of the libraries in `requirements.txt`. | all | The code was **not executed** during development (see README, status). |
+| A14 | Voices are detected as voiced speech (periodic at 75-400 Hz, unusual for that recording). Detected stretches are excluded, not erased. | `interference` | Heuristic, not tuned on real recordings; misses whispering and quiet talking under loud welding. Needs checking by listening. |
+| A15 | Machine noise is stationary enough to be described by one profile built from the quiet stretches before and after the weld. | `noise_reduction` | A warning appears when before and after differ by more than 6 dB. |
 
 ## B. Unresolved hardware / acquisition questions
 

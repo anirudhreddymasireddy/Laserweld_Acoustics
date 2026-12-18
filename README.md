@@ -16,7 +16,7 @@ and a clean path towards later real-time use.
 | | |
 |---|---|
 | Code | ~7,800 lines in `src/`, `main.py`, `dashboard/`; ~2,700 lines of tests (~225 test functions). |
-| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed, and the 33 standard-library-only tests (`tests/test_labelling_parse.py`, `tests/test_inventory.py`) were run and pass. Everything that needs numpy, pandas, scikit-learn or PyTorch is untested. |
+| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed, and the 95 standard-library-only tests (`test_labelling_parse.py`, `test_inventory.py`, `test_interference_intervals.py`) were run and pass. Everything that needs numpy, pandas, scikit-learn or PyTorch is untested. |
 | **Not yet executed** | The development sandbox had **no network access**, so NumPy, SciPy, librosa, scikit-learn, PyTorch etc. could not be installed. **The test suite and all numerical code have never been run.** Expect some first-run failures (tolerances, library-version differences). |
 | First step for you | `pip install -r requirements.txt && pytest -x -q` and send me the failures; see [Testing](#testing). |
 | No results included | There are no example plots or evaluation reports in this repository, because producing them requires running the code. Section [Quick start](#quick-start-synthetic-data) generates them from **synthetic** data (software test only). No result has been produced from real welds. |
@@ -124,6 +124,7 @@ One row per welding experiment. Required: `experiment_id`, `filename`. Everythin
 
 | column | meaning |
 |---|---|
+| `exclude_intervals_s` | stretches to leave out, in seconds, e.g. `12.0-13.5;20-21` (a voice, a bump); windows overlapping them are excluded |
 | `group_id` | independent unit for train/test splits, e.g. the experiment (`EXP-201`) that produced many recordings; blank = the recording is its own group |
 | `labels` | `;`-separated inspection-confirmed labels; **empty = unlabelled** (usable for anomaly detection only) |
 | `label_source` | how the label was obtained (CT, metallography ...); a warning is issued if missing |
@@ -165,6 +166,7 @@ without changing the data schema.
 | `explainability.py` | importance plots, permutation importance, SHAP | model bundle -> CSV/PNG | `python main.py explain` |
 | `inference.py` | batch analysis of a new file; streaming scaffold | file -> `InferenceResult` | `python -m src.inference rec.wav` |
 | `inventory.py` | read-only inventory of a recordings folder (file types, names, WAV headers); standard library only | folder -> `inventory_report.txt` | `python -m src.inventory /path/to/data` |
+| `interference.py` | voice (speech-like) detection, manual exclusion intervals, window exclusion; interval helpers use only the standard library | signal -> flagged intervals | `python main.py clean` |
 | `labelling.py` | draft metadata (labels, laser power, focus) from file/folder names, with a review list | folder -> `metadata_draft.csv`, `label_review.csv` | `python main.py label-draft` |
 | `synthetic_data.py` | clearly labelled synthetic recordings | -> `synthetic_demo/` | `python -m src.synthetic_data` |
 | `pipeline.py`, `cli_utils.py` | stage functions, shared CLI options | | |
@@ -183,6 +185,11 @@ logged: the weld itself is never used as its noise estimate.
   band-wise energy change (processed vs original) to check that useful bands were not attenuated.
 * Reduction: spectral gate (soft, smoothed mask), spectral subtraction (over-subtraction + floor), Wiener
   (decision-directed), optional `noisereduce`. Deep-learning denoising is deliberately not included (needs paired data).
+* The noise profile uses the quiet stretch **before and after** the weld (`noise.use_trailing_reference`) and is applied to
+  the whole recording; a warning appears if the noise before and after differs by more than 6 dB.
+* **Voices** are detected anywhere in the recording (`src/interference.py`, heuristic). The audio is not altered; the
+  stretches are listed, kept out of the noise profile, and windows overlapping them are excluded from training,
+  evaluation and alarms. You can also mark stretches in `metadata.csv` (`exclude_intervals_s`, e.g. `12.0-13.5;20-21`).
 * `noise.enabled=false` disables everything. Causal filtering (`noise.zero_phase=false`) is available for real-time use.
 * Raw files are never modified; cleaned copies are in `data/cleaned/<name>.wav` with `<name>.processing.json` stating in
   plain language which technique was applied (and which were skipped, and why). `data/processed/preprocessing_log.csv`

@@ -41,6 +41,14 @@ import numpy as np
 import pandas as pd
 
 from .config import Config, SegmentationConfig, default_config
+from .interference import (
+    MANUAL_REASON,
+    LabelledInterval,
+    label_intervals,
+    parse_intervals,
+    read_sidecar_intervals,
+    window_exclusions,
+)
 from .data_loader import (
     AudioLoadError,
     channel_for_row,
@@ -56,7 +64,7 @@ WINDOW_TABLE_COLUMNS = [
     "experiment_id", "group_id", "window_index", "start_s", "end_s", "start_sample",
     "end_sample", "sample_rate_hz", "phase", "labels", "n_labels",
     "is_synthetic", "defect_onset_s", "defect_end_s", "in_defect_interval",
-    "filename", "channel", "laser_power_w",
+    "filename", "channel", "laser_power_w", "excluded", "exclusion_reason",
 ]
 
 
@@ -206,9 +214,15 @@ def _group(row: Any, experiment_id: str) -> str:
 def window_table_from_signal(n_samples: int, fs: float, experiment_id: str,
                              seg: SegmentationConfig,
                              weld_interval: Optional[WeldInterval] = None,
-                             row: Optional[Union[pd.Series, Dict[str, Any]]] = None
+                             row: Optional[Union[pd.Series, Dict[str, Any]]] = None,
+                             excluded: Optional[Sequence[LabelledInterval]] = None,
+                             min_overlap_fraction: float = 0.1
                              ) -> pd.DataFrame:
-    """Table with one row per window of a signal of ``n_samples`` samples."""
+    """Table with one row per window of a signal of ``n_samples`` samples.
+
+    ``excluded``: flagged stretches ``(start_s, end_s, reason)`` (voices, manual marks). A window
+    covered by them for at least ``min_overlap_fraction`` gets ``excluded=True`` and the reason.
+    """
     starts, ends = window_bounds(n_samples, fs, seg.window_s, seg.overlap)
     n = starts.size
     t0, t1 = starts / fs, ends / fs
@@ -224,6 +238,8 @@ def window_table_from_signal(n_samples: int, fs: float, experiment_id: str,
     else:
         stop = np.inf if np.isnan(d_end) else d_end
         in_defect = (t1 > onset) & (t0 < stop)
+    reasons = window_exclusions(t0.tolist(), t1.tolist(), list(excluded or []),
+                                min_overlap_fraction)
     df = pd.DataFrame({
         "experiment_id": experiment_id,
         "group_id": _group(row, experiment_id),
@@ -238,10 +254,24 @@ def window_table_from_signal(n_samples: int, fs: float, experiment_id: str,
         "defect_onset_s": onset, "defect_end_s": d_end,
         "in_defect_interval": in_defect,
         "laser_power_w": _num(row, "laser_power_w"),
+        "excluded": [bool(r) for r in reasons],
+        "exclusion_reason": reasons,
         "filename": str(row.get("filename", "")) if row is not None else "",
         "channel": str(row.get("channel", "")) if row is not None else "",
     })
     return df[WINDOW_TABLE_COLUMNS]
+
+
+def row_exclusions(row: Union[pd.Series, Dict[str, Any]], cfg: Config
+                   ) -> List[LabelledInterval]:
+    """Stretches to leave out for one recording: those typed into the metadata plus the ones
+    the cleaning stage flagged (read from its processing log). May raise ``ValueError`` for
+    a malformed ``exclude_intervals_s``."""
+    out = label_intervals(parse_intervals(row.get("exclude_intervals_s")), MANUAL_REASON)
+    if cfg.interference.enabled and cfg.interference.exclude_flagged_windows:
+        side = recording_path(row, cfg, "cleaned").with_suffix(".processing.json")
+        out += read_sidecar_intervals(side)
+    return out
 
 
 def build_window_table(meta: pd.DataFrame, cfg: Optional[Config] = None,
@@ -265,8 +295,13 @@ def build_window_table(meta: pd.DataFrame, cfg: Optional[Config] = None,
             logger.warning("skipping %s: %s", eid, exc)
             continue
         wi = resolve_weld_interval(rec.samples, rec.sample_rate, row, cfg.segmentation)
-        tab = window_table_from_signal(rec.n_samples, rec.sample_rate, eid,
-                                       cfg.segmentation, wi, row)
+        try:
+            excl = row_exclusions(row, cfg)
+        except ValueError as exc:
+            skipped.append(f"{eid}: exclude_intervals_s: {exc}")
+            continue
+        tab = window_table_from_signal(rec.n_samples, rec.sample_rate, eid, cfg.segmentation,
+                                       wi, row, excl, cfg.interference.window_overlap_fraction)
         if tab.empty:
             skipped.append(f"{eid}: shorter than one window "
                            f"({cfg.segmentation.window_s}s)")
