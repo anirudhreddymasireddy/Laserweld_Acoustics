@@ -119,6 +119,10 @@ class LoadConfig:
     flat_top_run_length: int = 3           # consecutive samples at the peak
     dc_offset_warn_fraction: float = 0.01  # |mean| / full scale
     silent_rms_threshold: float = 1e-6     # RMS below this -> "silent"
+    # "none": use the WAV values as stored. "from_metadata": multiply every recording by its
+    # ``amplitude_scale`` (metadata column) before cleaning, to undo a per-file normalisation
+    # at export. Only switch this on once the meaning of the factor is confirmed.
+    amplitude_scale: str = "none"
 
 
 @dataclass
@@ -301,6 +305,9 @@ class SplitConfig:
     min_windows_per_class: int = 30
     min_classes: int = 2
     min_normal_experiments_for_anomaly: int = 6
+    # Final models (train on everything, evaluate on a SEPARATE test set) need fewer groups,
+    # because no groups are held out internally; below 2 the model knows one run series only.
+    min_groups_final: int = 2
     cv_folds: int = 3
     # Refuse to train on a mix of synthetic and real recordings.
     allow_mixed_synthetic: bool = False
@@ -558,6 +565,8 @@ class Config:
             "none", "spectral_gate", "spectral_subtraction", "wiener", "noisereduce"
         }:
             raise ValueError(f"Unknown noise.method: {self.noise.method!r}")
+        if self.load.amplitude_scale not in {"none", "from_metadata"}:
+            raise ValueError("load.amplitude_scale must be 'none' or 'from_metadata'")
         if self.features.source not in {"cleaned", "raw"}:
             raise ValueError("features.source must be 'cleaned' or 'raw'")
         if self.spectrogram.representation not in {"stft", "mel"}:

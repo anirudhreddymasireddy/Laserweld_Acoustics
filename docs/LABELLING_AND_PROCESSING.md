@@ -109,7 +109,22 @@ cp data/metadata_draft.csv data/metadata.csv      # after checking and editing
 
 Fields the names cannot give (weld speed, material, gas, weld start/end, background interval) can be added by hand.
 
-## 6. Machine noise and voices
+## 6. Level: the files are peak-normalised
+
+Every one of the first 200 files has a peak of exactly 1.0, so the export scaled each file to full scale. The number in
+brackets at the end of each name (`(9.09081)`, range 0.0034 to 9.17) correlates strongly and negatively with the RMS of
+the normalised file (Spearman -0.92). That fits the reading **bracket = original peak**, i.e. `samples x bracket` gives
+the recorded level back. This is inferred from the numbers, not confirmed: check the export settings.
+
+* `label-draft` stores the bracket as `amplitude_scale` (it also lists files that were recorded far more quietly than
+  the rest; listen to those, they may contain no weld).
+* By default the factor is **not applied** (`load.amplitude_scale: none`). Level features (RMS, energies, band
+  energies) then describe the export normalisation, not the weld; shape features (spectral centroid, ratios, flatness,
+  most MFCCs) are unaffected.
+* Once the meaning is confirmed: `--set load.amplitude_scale=from_metadata` (or in the config). Cleaned files are then
+  rewritten automatically, and new recordings in inference take the factor from their file name.
+
+## 7. Machine noise and voices
 
 **Every laser power and every experiment goes through the same steps.** Nothing in the code is tied to 500 W or to
 particular experiment numbers: the power is read from any `NNNW` folder or name, the experiment from any `EXP-nnn`.
@@ -150,7 +165,7 @@ other periodic bursts (a squealing tool); and it cannot work when people talk th
 tuned on your recordings. **Please listen to the flagged stretches of the first files, and tell me about recordings with
 voices that were missed** (ideally send me the file name and the time).
 
-## 7. Process
+## 8. Process
 
 ```bash
 python main.py inspect            # metadata consistency, sampling rate, clipping, DC offset ...
@@ -174,7 +189,24 @@ For each laser power: train on all recordings at the other powers, test on that 
 (250 W here) shows only the false-alarm rate. Results go to `reports/leave_one_power_out_<model>.{csv,md}`. They are
 exploratory: with three powers each fold trains on only two.
 
-## 8. Design the recordings so power does not decide the result
+### A separate test folder
+
+If you have recordings that were kept apart (for example `Laser_audio\test`), **do not copy them into `data\raw`**.
+Train on everything in `data\raw` and evaluate on the folder in place:
+
+```bash
+python main.py train-final --models random_forest decision_tree
+python main.py train --models anomaly
+python main.py evaluate-test --dir "C:\\Users\\hp\\Downloads\\Laser Accoustics Daten\\Laser_audio\\test"
+```
+
+`evaluate-test` reads labels, power and experiment from the names exactly like `label-draft`, runs every file through
+the processing stored in the model, and writes `reports/external_test/summary.md`. It first checks whether test
+experiments (experiment@power) were used for training; **if they were, the result is not a fair test** and is marked
+"(check)". Look at the test set only after all choices (features, settings, models) are made, otherwise it stops being
+a test set.
+
+## 9. Design the recordings so power does not decide the result
 
 Laser power changes the sound a lot. If, for example, all failed welds were made at 300 W and all good welds at 500 W,
 a model could "detect failure" just by hearing the power. `assess` therefore prints a table of **welds per class and
@@ -189,7 +221,7 @@ laser power** and warns (`CONFOUNDING`) when two classes share no power. The aim
 with several independent welds in each cell (not one long recording cut into pieces; windows of one weld are not
 independent). Splits are by whole weld, so the held-out test welds are unseen runs; they are not yet unseen **powers**.
 
-## 9. What each model answers here
+## 10. What each model answers here
 
 * **Isolation Forest** (trained on `normal` welds only): "does this sound unlike the normal welds I learned?" It can
   flag out-of-focus and overline welds without being told what they are. Normal welds at all the powers you will use
@@ -199,8 +231,8 @@ independent). Splits are by whole weld, so the held-out test welds are unseen ru
 
 ## Open questions
 
-1. **What is the number in brackets** at the end of every file name, e.g. `(9.09081)`, `(0.00836206)`? If it is a per-file
-   scaling or gain factor, the WAV amplitudes are normalised per file and must be rescaled before levels are compared.
+1. **Confirm the number in brackets** (`(9.09081)`): the files are peak-normalised (peak = 1.0 in all 200), and the
+   bracket behaves like the original peak (see section 6). Is that what the export does, and in which unit?
 2. **Which device recorded this?** The files are 51.2 kS/s; the Apollo maximum was quoted as 45 kS/s.
 3. **What is one 2.0 s file?** One complete weld pass, or a cut-out of a longer run? Does it contain quiet stretches before
    and after the weld (needed for the machine-noise cleaning)? The first overview plots will show this.

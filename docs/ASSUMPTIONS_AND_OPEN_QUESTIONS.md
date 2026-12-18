@@ -28,8 +28,9 @@
 * The same experiment number is reused across powers (EXP-201 at 300, 400 and 500 W; 250 W uses ExpID009/100/200/201 with
   5 files each). **Therefore the independent unit is the experiment at one power ("EXP-201@500W")**, and each failure class
   has only three groups (one per power).
-* File names carry a repeated base name, a timestamp and `CH1_7929_BNC_1_(x)`. The meaning of the number in brackets is not
-  known (see below).
+* File names carry a repeated base name, a timestamp and `CH1_7929_BNC_1_(x)`.
+* **All 200 files are peak-normalised** (peak exactly 1.0). The bracket number correlates -0.92 (Spearman) with the
+  normalised RMS, which fits "bracket = original peak". Not confirmed; restoration is optional (`load.amplitude_scale`).
 
 ## B. Unresolved hardware / acquisition questions
 

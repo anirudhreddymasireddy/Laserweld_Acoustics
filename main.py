@@ -15,6 +15,8 @@ python main.py assess            # explains what the data can (not) support
 python main.py train --models decision_tree random_forest xgboost anomaly
 python main.py explain
 python main.py power-cv          # train on other laser powers, test on the held-out one
+python main.py train-final       # train on ALL of data/raw (only with a separate test set)
+python main.py evaluate-test --dir "C:\\...\\Laser_audio\\test"   # score on the separate test folder
 python main.py compare
 
 # Software test with SYNTHETIC data (never report these results as welding performance)
@@ -72,6 +74,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--models", nargs="+", default=list(P.ALL_MODELS), choices=list(P.ALL_MODELS))
     add("explain", "feature importance and SHAP for trained tree models")
     add("compare", "model comparison table")
+    p = add("train-final", "train tree models on ALL data (evaluate them on a separate test folder)")
+    p.add_argument("--models", nargs="+", default=["random_forest", "decision_tree"],
+                   choices=["random_forest", "decision_tree", "xgboost"])
+    p = add("evaluate-test", "score trained models on a separate labelled test folder")
+    p.add_argument("--dir", required=True, help="test folder (read in place, never copied)")
+    p.add_argument("--models", nargs="*", default=None, help="model files (default: all in models/)")
+    p.add_argument("--rules", default=None, help="YAML/JSON label rules")
     p = add("power-cv", "leave-one-power-out evaluation (train on other powers, test on one)")
     p.add_argument("--model", default="random_forest", choices=["random_forest", "decision_tree", "xgboost"])
     p = add("compare-groups", "compare feature families (e.g. MFCC vs LFCC) with grouped CV")
@@ -130,6 +139,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             P.stage_explain(cfg)
         elif cmd == "compare":
             P.stage_compare(cfg)
+        elif cmd == "train-final":
+            res = P.stage_train_final(cfg, args.models)
+            return 0 if any(r["status"] == "trained" for r in res.values()) else 2
+        elif cmd == "evaluate-test":
+            P.stage_evaluate_test(cfg, args.dir, args.models, args.rules)
         elif cmd == "power-cv":
             P.stage_power_cv(cfg, args.model)
         elif cmd == "compare-groups":

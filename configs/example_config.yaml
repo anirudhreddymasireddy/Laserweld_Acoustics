@@ -9,6 +9,7 @@ hardware:
 
 load:
   channel: 0                         # channel index, or "mean"
+  amplitude_scale: none              # none | from_metadata (undo a per-file export normalisation)
 
 preprocess:
   target_sample_rate_hz: null        # null: keep each file's own rate (training requires one rate)

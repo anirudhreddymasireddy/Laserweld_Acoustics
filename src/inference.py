@@ -41,7 +41,13 @@ import pandas as pd
 
 from .anomaly_detection import detect_events, score_windows
 from .config import NORMAL_LABEL, Config, default_config
-from .data_loader import AudioLoadError, AudioRecording, inspect_recording, load_audio
+from .data_loader import (
+    AudioLoadError,
+    AudioRecording,
+    amplitude_scale_for_row,
+    inspect_recording,
+    load_audio,
+)
 from .evaluation import EXPERIMENTAL_WARNING, SYNTHETIC_WARNING
 from .feature_extraction import (
     add_temporal_features,
@@ -82,6 +88,7 @@ def load_bundle(path: Union[str, Path]) -> Dict[str, Any]:
         ck = load_checkpoint(path)
         return {"kind": "dl", "name": ck["name"], "checkpoint": ck, "path": str(path),
                 "classes": ck["classes"], "is_synthetic": ck.get("is_synthetic", False),
+                "train_groups": ck.get("train_groups"),
                 "sample_rate_hz": (ck.get("extra") or {}).get("sample_rate_hz"),
                 "config": ck.get("config")}
     raise ValueError(f"unsupported model file type: {path.suffix}")
@@ -241,7 +248,7 @@ def _classifier_events(df: pd.DataFrame, name: str, classes: Sequence[str], cfg:
 # Batch analysis
 # --------------------------------------------------------------------------- #
 def analyse_recording(source: Union[str, Path, AudioRecording],
-                      models: Sequence[Union[str, Path]] = (),
+                      models: Sequence[Union[str, Path, Dict[str, Any]]] = (),
                       cfg: Optional[Config] = None,
                       row: Optional[Dict[str, Any]] = None,
                       channel: Union[int, str, None] = None,
@@ -259,7 +266,8 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
     """
     base = cfg or default_config()
     warnings: List[str] = []
-    bundles = [load_bundle(p) for p in models]
+    # model files, or bundles that were already loaded (faster when analysing many files)
+    bundles = [m if isinstance(m, dict) else load_bundle(m) for m in models]
     use_cfg = config_for_bundle(bundles[0], base) if (bundles and use_model_config) else base
     if isinstance(source, AudioRecording):
         rec = source
@@ -270,6 +278,14 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
         raise ValueError("recording is not usable: " + "; ".join(insp["issues"]))
     for issue in insp["issues"]:
         warnings.append(f"input: {issue}")
+    if use_cfg.load.amplitude_scale == "from_metadata":
+        src_row: Dict[str, Any] = dict(row or {})
+        if src_row.get("amplitude_scale") is None and rec.path is not None:
+            from .labelling import LabelRules, parse_path
+            src_row["amplitude_scale"] = parse_path(rec.path.name, LabelRules()).amplitude_scale
+        scale = amplitude_scale_for_row(src_row, use_cfg)      # ValueError if none is found
+        if scale is not None:
+            rec = rec.with_samples(rec.samples * scale)
 
     out = clean_recording(rec, row, use_cfg)
     fs = float(out["sample_rate"])

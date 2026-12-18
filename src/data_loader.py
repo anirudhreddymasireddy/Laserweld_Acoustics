@@ -62,12 +62,13 @@ OPTIONAL_METADATA_COLUMNS = [
     "group_id", "labels", "label_source", "laser_power_w", "weld_speed_mm_s", "material",
     "shield_gas", "focus_position_mm", "sample_rate_hz", "channel",
     "weld_start_s", "weld_end_s", "noise_ref_start_s", "noise_ref_end_s",
-    "defect_onset_s", "defect_end_s", "exclude_intervals_s", "is_synthetic", "notes",
+    "defect_onset_s", "defect_end_s", "exclude_intervals_s", "amplitude_scale",
+    "is_synthetic", "notes",
 ]
 NUMERIC_METADATA_COLUMNS = [
     "laser_power_w", "weld_speed_mm_s", "focus_position_mm", "sample_rate_hz",
     "weld_start_s", "weld_end_s", "noise_ref_start_s", "noise_ref_end_s",
-    "defect_onset_s", "defect_end_s",
+    "defect_onset_s", "defect_end_s", "amplitude_scale",
 ]
 
 
@@ -241,6 +242,9 @@ def inspect_recording(rec: AudioRecording,
         issues.append(f"clipping: {clip_frac:.4%} of samples at full scale")
     if flat_frac > lc.clip_fraction_warn:
         issues.append(f"possible clipping: {flat_frac:.4%} samples in flat-top runs")
+    if abs(peak - 1.0) < 1e-6 and lc.amplitude_scale == "none":
+        issues.append("peak is exactly 1.0: the file is probably peak-normalised, so absolute "
+                      "level is lost unless a scale factor is applied (load.amplitude_scale)")
     if dc_fraction > lc.dc_offset_warn_fraction and peak > 0:
         issues.append(f"DC offset {mean:.3g} ({dc_fraction:.1%} of peak)")
     exp = expected_sample_rate_hz or lc.expected_sample_rate_hz
@@ -444,6 +448,11 @@ def validate_metadata(meta: pd.DataFrame,
             excl = parse_intervals(row.get("exclude_intervals_s"))
         except ValueError as exc:
             issues.append(MetadataIssue("error", eid, f"exclude_intervals_s: {exc}"))
+        if cfg.load.amplitude_scale == "from_metadata":
+            try:
+                amplitude_scale_for_row(row, cfg)
+            except ValueError as exc:
+                issues.append(MetadataIssue("error", eid, str(exc)))
         if pd.notna(ds) and not any(lab in cfg.labels and lab != "normal" for lab in labels):
             issues.append(MetadataIssue(
                 "warning", eid, "defect_onset_s given but no defect label"))
@@ -482,6 +491,26 @@ def raise_on_errors(issues: Sequence[MetadataIssue]) -> None:
     errs = [i for i in issues if i.level == "error"]
     if errs:
         raise ValueError("metadata has errors:\n" + "\n".join(str(i) for i in errs))
+
+
+def amplitude_scale_for_row(row: Union[pd.Series, Dict[str, Any]], cfg: Config
+                            ) -> Optional[float]:
+    """Factor to multiply the stored WAV values by, or ``None`` when no scaling is configured.
+
+    Raises ``ValueError`` when ``load.amplitude_scale == "from_metadata"`` and the row has no
+    positive, finite ``amplitude_scale``.
+    """
+    if cfg.load.amplitude_scale != "from_metadata":
+        return None
+    v = row.get("amplitude_scale") if hasattr(row, "get") else None
+    try:
+        f = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        f = float("nan")
+    if not (math.isfinite(f) and f > 0):
+        raise ValueError(f"amplitude_scale is required (load.amplitude_scale='from_metadata') "
+                         f"but is {v!r}")
+    return f
 
 
 def recording_path(row: Union[pd.Series, Dict[str, Any]], cfg: Config,

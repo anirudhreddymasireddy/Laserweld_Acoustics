@@ -93,6 +93,11 @@ class LabelRules:
     # The same experiment number can be repeated at several laser powers (EXP-201 at 300, 400
     # and 500 W). Each power is a separate series, so by default the group is "EXP-201@500W".
     group_include_power: bool = True
+    # Per-file amplitude factor written into the file name by the export, e.g. "..._(9.09081).wav"
+    # (one capture group, searched in the file name only). Stored as ``amplitude_scale``; it is
+    # only APPLIED when ``load.amplitude_scale = "from_metadata"``.
+    scale_patterns: List[str] = field(default_factory=lambda: [
+        r"\(\s*([0-9]*\.?[0-9]+(?:[eE][-+]?[0-9]+)?)\s*\)\s*$"])
 
     def __post_init__(self) -> None:
         self.validate()
@@ -126,7 +131,8 @@ class LabelRules:
                 raise ValueError(f"failure marker {m!r} has no letters")
             if _squash(m) in keys:
                 raise ValueError(f"failure marker {m!r} is also a label keyword")
-        for pat in [*self.power_patterns, *self.focus_patterns, *self.group_patterns]:
+        for pat in [*self.power_patterns, *self.focus_patterns, *self.group_patterns,
+                    *self.scale_patterns]:
             if re.compile(pat).groups != 1:
                 raise ValueError(f"pattern {pat!r} must have exactly one capture group")
         for name in ("power_range_w", "focus_range_mm"):
@@ -168,6 +174,7 @@ class FileParse:
     power_w: Optional[float]
     focus_mm: Optional[float]
     group_id: Optional[str]
+    amplitude_scale: Optional[float]
     status: str                        # "ok" | "no_label" | "label_conflict"
     problems: List[str] = field(default_factory=list)
 
@@ -300,11 +307,13 @@ def parse_path(rel_path: str, rules: LabelRules) -> FileParse:
     elif len(f_in) > 1:
         problems.append(f"conflicting focus values {f_in} mm; left empty")
 
+    scales = sorted({float(v) for v in _strings([rel.stem], rules.scale_patterns)})
+    scale: Optional[float] = scales[0] if len(scales) == 1 and scales[0] > 0 else None
     if group is not None and rules.group_include_power and power is not None:
         group = f"{group}@{power:g}W"
     return FileParse(rel_path=str(rel), experiment_id=short_id(rel.stem), labels=labels,
                      matched_keywords=kws, power_w=power, focus_mm=focus, group_id=group,
-                     status=status, problems=problems)
+                     amplitude_scale=scale, status=status, problems=problems)
 
 
 def find_recordings(directory: Union[str, Path]) -> List[str]:
@@ -372,6 +381,7 @@ def draft_metadata(directory: Union[str, Path], rules: Optional[LabelRules] = No
             "label_source": (f"{rules.label_source} ['{fp.matched_keywords[0]}']"
                              if fp.labels else ""),
             "laser_power_w": fp.power_w,
+            "amplitude_scale": fp.amplitude_scale,
             "focus_position_mm": fp.focus_mm,
             "sample_rate_hz": sr,
             "is_synthetic": False,
@@ -422,6 +432,22 @@ def summary_text(meta: Any, review: Any) -> str:
             lines.append(f"  {r['filename']}: {r['problems']}")
         if len(review) > 15:
             lines.append(f"  ... and {len(review) - 15} more")
+    if "amplitude_scale" in meta and meta["amplitude_scale"].notna().any():
+        import pandas as pd
+        s = pd.to_numeric(meta["amplitude_scale"], errors="coerce")
+        med = float(s.median())
+        lines += [f"Amplitude factor in file names: {int(s.notna().sum())} of {len(meta)} files, "
+                  f"min {s.min():.4g}, median {med:.4g}, max {s.max():.4g}. It is stored as "
+                  "amplitude_scale and only applied with load.amplitude_scale=from_metadata."]
+        quiet = meta[s < med / 100]
+        if len(quiet):
+            lines += [f"{len(quiet)} file(s) have a factor below 1/100 of the median, i.e. were "
+                      "recorded much more quietly than the rest. Listen to them: they may contain "
+                      "no weld or come from a different gain setting:"]
+            lines += [f"  {f}" for f in quiet["filename"].head(10)]
+            if len(quiet) > 10:
+                lines.append(f"  ... and {len(quiet) - 10} more")
+        lines.append("")
     lines += ["", "This is a DRAFT. Compare it with the experiment log, fix the review list, then "
                   "save it as data/metadata.csv."]
     return "\n".join(lines)

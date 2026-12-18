@@ -305,6 +305,44 @@ def stage_power_cv(cfg: Config, model: str = "random_forest") -> Dict[str, Any]:
     return res
 
 
+def stage_train_final(cfg: Config, which: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+    """Train final models on all usable labelled data (for use with a separate test set)."""
+    from .final_training import train_final
+    feats = load_features(cfg.paths.features_csv)
+    out: Dict[str, Dict[str, Any]] = {}
+    for name in which:
+        try:
+            b = train_final(name, cfg, feats)
+            out[name] = {"status": "trained", "model": b.get("path"), "classes": b["classes"],
+                         "left_out": b["dropped_classes"]}
+            _say(f"{name}_final: classes {b['classes']}, {len(b['train_groups'])} training groups"
+                 + (f"; left out {b['dropped_classes']}" if b["dropped_classes"] else "")
+                 + f" -> {b.get('path')}")
+        except InsufficientDataError as exc:
+            out[name] = {"status": "refused", "reason": str(exc)}
+            _say(f"REFUSED {name}: {exc}")
+    return out
+
+
+def stage_evaluate_test(cfg: Config, folder: str, models: Optional[Sequence[str]] = None,
+                        rules_path: Optional[str] = None) -> Dict[str, Any]:
+    """Score trained models on a separate labelled test folder (read in place)."""
+    from .external_test import evaluate_test_folder
+    from .inference import list_models
+    from .labelling import LabelRules
+    rules = LabelRules.from_file(rules_path) if rules_path else LabelRules()
+    paths = list(models) if models else [str(p) for p in list_models(cfg.paths.models)]
+    res = evaluate_test_folder(folder, paths, cfg, rules)
+    for name, v in res["independence"].items():
+        _say(f"{'OK   ' if v['checked'] and not v['overlap'] else 'CHECK'} {name}: {v['note']}")
+    if not res["summary"].empty:
+        _say(res["summary"].round(3).to_string(index=False))
+    for e in res["errors"][:10]:
+        _say(f"problem: {e['filename']}: {e['error']}")
+    _say(f"\nsaved: {res['out_dir'] / 'summary.md'}")
+    return res
+
+
 def stage_compare(cfg: Config) -> pd.DataFrame:
     df, csv, md = write_comparison(cfg.paths.reports)
     _say(f"comparison: {csv}, {md}")
@@ -336,5 +374,5 @@ def stage_all(cfg: Config, models: Sequence[str] = ALL_MODELS, overwrite: bool =
 __all__: List[str] = [
     "ALL_MODELS", "stage_init", "stage_label_draft", "stage_synth", "stage_inspect", "stage_clean", "stage_window",
     "stage_features", "stage_spectrograms", "stage_assess", "stage_train", "stage_explain",
-    "stage_compare", "stage_power_cv", "stage_all", "feature_columns",
+    "stage_compare", "stage_power_cv", "stage_train_final", "stage_evaluate_test", "stage_all", "feature_columns",
 ]

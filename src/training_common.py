@@ -716,6 +716,7 @@ def run_supervised_sklearn(
             "feature_columns": cols, "selected_features": sel,
             "created_utc": payload["created_utc"], "is_synthetic": payload["is_synthetic"],
             "train_experiments": split.ids()["train"],
+            "train_groups": split.group_ids()["train"],
             "test_experiments": split.ids()["test"], "config": cfg.to_dict(),
             "notice": EXPERIMENTAL_WARNING,
         })

@@ -51,6 +51,7 @@ from .interference import (
 )
 from .data_loader import (
     AudioLoadError,
+    amplitude_scale_for_row,
     channel_for_row,
     format_labels,
     load_audio,
@@ -65,6 +66,7 @@ WINDOW_TABLE_COLUMNS = [
     "end_sample", "sample_rate_hz", "phase", "labels", "n_labels",
     "is_synthetic", "defect_onset_s", "defect_end_s", "in_defect_interval",
     "filename", "channel", "laser_power_w", "excluded", "exclusion_reason",
+    "amplitude_scale",
 ]
 
 
@@ -254,6 +256,7 @@ def window_table_from_signal(n_samples: int, fs: float, experiment_id: str,
         "defect_onset_s": onset, "defect_end_s": d_end,
         "in_defect_interval": in_defect,
         "laser_power_w": _num(row, "laser_power_w"),
+        "amplitude_scale": _num(row, "amplitude_scale"),
         "excluded": [bool(r) for r in reasons],
         "exclusion_reason": reasons,
         "filename": str(row.get("filename", "")) if row is not None else "",
@@ -336,7 +339,12 @@ def iter_experiment_signals(table: pd.DataFrame, cfg: Config,
         else:
             channel = cfg.load.channel if source == "raw" else 0
         rec = load_audio(recording_path(first, cfg, source), channel)
-        yield eid, rows, rec.samples, rec.sample_rate
+        x = rec.samples
+        if source == "raw":                    # cleaned files already carry the factor
+            scale = amplitude_scale_for_row(first, cfg)
+            if scale is not None:
+                x = x * scale
+        yield eid, rows, x, rec.sample_rate
 
 
 def load_waveform_windows(table: pd.DataFrame, cfg: Optional[Config] = None,

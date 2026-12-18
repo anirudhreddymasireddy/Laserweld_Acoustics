@@ -256,3 +256,25 @@ def test_short_id():
     assert short_id("500W_normal_01") == "500W_normal_01"          # no repeat: unchanged
     assert short_id("abc") == "abc" and short_id("") == ""
     assert short_id("1234567812345678") == "12345678"
+
+
+# ------------------------------------------------ amplitude factor in the file name
+@pytest.mark.parametrize("name,scale", [
+    ("EXP-201_successful_500_030_CH1_7929_BNC_1_(9.09081).wav", 9.09081),
+    ("ExpID009_success_250_006_CH1_7929_BNC_1_(0.00836206).wav", 0.00836206),
+    ("x_(3.4e-3).wav", 0.0034),
+    ("x_( 2 ).wav", 2.0),
+    ("x_(2)_take2.wav", None),          # not at the end of the name
+    ("x_(0).wav", None),                # zero is not a usable factor
+    ("x.wav", None),
+])
+def test_amplitude_factor_from_file_name(name, scale):
+    p = parse_path(f"500W/successful/{name}", GROUP_RULES)
+    assert p.amplitude_scale == (pytest.approx(scale) if scale is not None else None)
+
+
+def test_amplitude_factor_is_read_from_the_file_name_only():
+    assert parse_path("(4.2)/500W_normal.wav", RULES).amplitude_scale is None
+    assert parse_path("500W_normal_(4.2).wav", LabelRules(scale_patterns=[])).amplitude_scale is None
+    with pytest.raises(ValueError, match="capture group"):
+        LabelRules(scale_patterns=[r"\(\d+\)"])
