@@ -16,7 +16,7 @@ and a clean path towards later real-time use.
 | | |
 |---|---|
 | Code | ~7,800 lines in `src/`, `main.py`, `dashboard/`; ~2,700 lines of tests (~225 test functions). |
-| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed, and the 128 standard-library-only tests (`test_labelling_parse.py`, `test_inventory.py`, `test_interference_intervals.py`) were run and pass. Everything that needs numpy, pandas, scikit-learn or PyTorch is untested. |
+| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed, and the 130 standard-library-only tests (`test_labelling_parse.py`, `test_inventory.py`, `test_interference_intervals.py`) were run and pass. Everything that needs numpy, pandas, scikit-learn or PyTorch is untested. |
 | **Not yet executed** | The development sandbox had **no network access**, so NumPy, SciPy, librosa, scikit-learn, PyTorch etc. could not be installed. **The test suite and all numerical code have never been run.** Expect some first-run failures (tolerances, library-version differences). |
 | First step for you | `pip install -r requirements.txt && pytest -x -q` and send me the failures; see [Testing](#testing). |
 | No results included | There are no example plots or evaluation reports in this repository, because producing them requires running the code. Section [Quick start](#quick-start-synthetic-data) generates them from **synthetic** data (software test only). No result has been produced from real welds. |
@@ -170,6 +170,7 @@ without changing the data schema.
 | `final_training.py` | train tree models on ALL data in `data/raw` (only with a separate test set) | features -> `models/<model>_final.joblib` | `python main.py train-final` |
 | `external_test.py` | score models on a separate labelled test folder, with a check that its experiments were not used for training | folder -> `reports/external_test/` | `python main.py evaluate-test --dir ...` |
 | `model_compare.py` | right/wrong per model for a recording with known condition; ranking with 95 % intervals; standard library only | verdicts -> table | `main.py infer --true-label`, `evaluate-test --labels` |
+| `power_model.py` | estimate the laser power from the sound (random-forest regression), evaluated leave-one-group-out | features -> `models/power_rf.joblib`, `reports/power_model_evaluation.md` | `python main.py power-model` |
 | `power_cv.py` | leave-one-power-out evaluation: train on the other laser powers, test on the held-out one | features -> `leave_one_power_out_<model>.{csv,md}` | `python main.py power-cv` |
 | `interference.py` | voice (speech-like) detection, manual exclusion intervals, window exclusion; interval helpers use only the standard library | signal -> flagged intervals | `python main.py clean` |
 | `labelling.py` | draft metadata (labels, laser power, focus) from file/folder names, with a review list | folder -> `metadata_draft.csv`, `label_review.csv` | `python main.py label-draft` |

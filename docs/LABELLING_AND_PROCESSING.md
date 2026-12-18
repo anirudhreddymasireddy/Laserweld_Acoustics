@@ -189,6 +189,28 @@ For each laser power: train on all recordings at the other powers, test on that 
 (250 W here) shows only the false-alarm rate. Results go to `reports/leave_one_power_out_<model>.{csv,md}`. They are
 exploratory: with three powers each fold trains on only two.
 
+### Laser power from the sound
+
+```bash
+python main.py power-model        # evaluate (leave one experiment series out), then train models\power_rf.joblib
+python main.py infer "C:\\path\\to\\recording.wav" --true-power 400
+```
+
+The power model is trained on every recording with a known power, whatever its condition. `infer` then also prints
+e.g. `power_rf: about 410 W (windows 380-440 W; nearest trained level 400 W)`, and with `--true-power` the error.
+`evaluate-test` reports the power error per test recording.
+
+What it can and cannot do with the current data:
+
+* It only answers between the lowest and highest trained power (250-500 W) and has heard only 250, 300, 400 and 500 W.
+  A value in between (for example 350 W) is an interpolation that was never tested.
+* **Power and recording session are confounded**: each power was recorded in its own time block (500 W 10:15-10:56,
+  400 W 10:58-11:20, 300 W 11:10-11:24, 250 W on another day). The model may recognise the session (warm-up, room noise,
+  setup) instead of the power, and no evaluation on this data can tell the two apart. Recording the powers in a random,
+  interleaved order would.
+* The files are peak-normalised, so the overall loudness, probably the strongest cue, is missing until
+  `load.amplitude_scale` is switched on.
+
 ### A separate test folder
 
 If you have recordings that were kept apart (for example `Laser_audio\test`), **do not copy them into `data\raw`**.

@@ -133,6 +133,7 @@ class InferenceResult:
     models_run: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     is_synthetic_model: bool = False
+    model_info: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     disclaimer: str = EXPERIMENTAL_WARNING
 
     def model_verdicts(self) -> List[Dict[str, Any]]:
@@ -149,7 +150,13 @@ class InferenceResult:
         for name in self.models_run:
             prefix = f"{name}_proba_"
             pcols = [c for c in w.columns if c.startswith(prefix)]
-            if pcols and f"{name}_pred" in w:
+            if f"{name}_power_w" in w:
+                from .model_compare import summarise_power
+                levels = self.model_info.get(name, {}).get("levels_w", [])
+                s = summarise_power(d[f"{name}_power_w"].tolist(), levels)
+                out.append({"model": name, "kind": "power", "verdict": f"{s['estimate_w']:.0f} W",
+                            **s})
+            elif pcols and f"{name}_pred" in w:
                 classes = [c[len(prefix):] for c in pcols]
                 mean = d[pcols].mean()
                 k = int(np.argmax(mean.to_numpy()))
@@ -192,6 +199,13 @@ class InferenceResult:
                                   sorted(v["window_votes"].items(), key=lambda kv: -kv[1]))
                 L.append(f"  {v['model']}: {v['verdict']} (mean probability "
                          f"{v['mean_probability']:.2f}; windows: {votes}; n={v['n_windows']})")
+            elif v["kind"] == "power":
+                note = (" between trained levels: untested interpolation" if v["interpolated"]
+                        else "")
+                L.append(f"  {v['model']}: about {v['estimate_w']:.0f} W (windows "
+                         f"{v['low_w']:.0f}-{v['high_w']:.0f} W; nearest trained level "
+                         f"{v['nearest_level_w']:.0f} W; trained levels "
+                         f"{', '.join(f'{x:.0f}' for x in v['levels_w'])} W{note})")
             else:
                 L.append(f"  {v['model']}: {v['verdict']} (max score {v['max_score']:.3f}, "
                          f"threshold {v['threshold']:.3f}, {v['flagged_windows']} of "
@@ -357,6 +371,7 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
     events: List[Dict[str, Any]] = []
     run: List[str] = []
     synthetic = False
+    model_info: Dict[str, Dict[str, Any]] = {}
     table = feats.copy()
     for b in bundles:
         bad = _check_compatible(b, fs, use_cfg)
@@ -381,6 +396,10 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
                                        use_cfg.anomaly.max_gap_windows):
                     e["model"] = b["name"]
                     events.append(e)
+            elif b["kind"] == "power":
+                from .power_model import predict_power
+                table[f"{b['name']}_power_w"] = predict_power(b, table)
+                model_info[b["name"]] = {"levels_w": list(b.get("levels_w", []))}
             elif b["kind"] == "dl":
                 pred = _predict_dl(b, out["cleaned"], fs, table, use_cfg)
                 table = pd.concat([table, pred], axis=1)
@@ -397,7 +416,7 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
         name=name, sample_rate_hz=fs, duration_s=out["original"].size / fs, inspection=insp,
         processing=out["result"], weld_interval=out["weld_interval"], cleaned=out["cleaned"],
         original=out["original"], windows=table, events=ev_df, models_run=run,
-        warnings=warnings, is_synthetic_model=synthetic)
+        warnings=warnings, is_synthetic_model=synthetic, model_info=model_info)
 
 
 # --------------------------------------------------------------------------- #

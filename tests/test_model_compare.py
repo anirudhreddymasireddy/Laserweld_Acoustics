@@ -83,3 +83,35 @@ def test_rank_models_without_labelled_recordings():
     res = rank_models([{"model": "a", "n_recordings": 0, "n_correct": 0}])
     assert "nothing to compare" in res["conclusion"]
     assert math.isnan(res["table"][0]["recording_accuracy"])
+
+
+# ------------------------------------------------------------------ power estimates
+from src.model_compare import summarise_power  # noqa: E402
+
+LEVELS = [250, 300, 400, 500]
+
+
+def test_summarise_power_uses_the_median_and_nearest_level():
+    s = summarise_power([390, 395, 405, 410, 600], LEVELS)          # one odd window
+    assert s["estimate_w"] == 405 and s["nearest_level_w"] == 400
+    assert s["low_w"] <= s["estimate_w"] <= s["high_w"] and s["n_windows"] == 5
+    assert not s["interpolated"]                                      # 405 is close to 400
+    mid = summarise_power([350, 352, 348], LEVELS)
+    assert mid["interpolated"] and mid["nearest_level_w"] in (300, 400)
+    assert summarise_power([480], LEVELS)["low_w"] == 480
+    with pytest.raises(ValueError):
+        summarise_power([float("nan")], LEVELS)
+
+
+def test_compare_power_estimate():
+    v = [{"model": "pw", "kind": "power", **summarise_power([410, 420, 405], LEVELS)},
+         VERDICTS[0]]
+    rows = compare_verdicts(v, None, true_power=400)
+    assert len(rows) == 1 and rows[0]["model"] == "pw"               # no true label: power only
+    assert rows[0]["error_w"] == pytest.approx(10) and rows[0]["correct"] is True
+    off = compare_verdicts(v, None, true_power=350)[0]
+    assert off["correct"] is None and not off["known_label"] and off["error_w"] == pytest.approx(60)
+    both = compare_verdicts(v, "overline", true_power=300)
+    assert {r["model"] for r in both} == {"pw", "rf"}
+    assert [r for r in both if r["model"] == "pw"][0]["correct"] is False
+    assert compare_verdicts(v, "overline") == compare_verdicts(v[1:], "overline")   # no true power

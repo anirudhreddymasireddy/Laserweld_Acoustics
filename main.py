@@ -85,6 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="CSV with the true condition per file (columns: filename, labels, ...)")
     p.add_argument("--write-template", action="store_true",
                    help="only write a labels template for the folder, then stop")
+    add("power-model", "estimate laser power from sound: evaluate (leave one group out), then train")
     p = add("power-cv", "leave-one-power-out evaluation (train on other powers, test on one)")
     p.add_argument("--model", default="random_forest", choices=["random_forest", "decision_tree", "xgboost"])
     p = add("compare-groups", "compare feature families (e.g. MFCC vs LFCC) with grouped CV")
@@ -94,6 +95,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("infer", "analyse one recording with trained models")
     p.add_argument("recording")
     p.add_argument("--models", nargs="*", default=None, help="model files (default: all in models/)")
+    p.add_argument("--true-power", type=float, default=None,
+                   help="the real laser power in W: shows the power model's error")
     p.add_argument("--true-label", default=None,
                    help="the real condition of this recording (e.g. overline): marks each model "
                         "right or wrong")
@@ -152,6 +155,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elif cmd == "evaluate-test":
             P.stage_evaluate_test(cfg, args.dir, args.models, args.rules, args.labels,
                                   args.write_template)
+        elif cmd == "power-model":
+            P.stage_power_model(cfg)
         elif cmd == "power-cv":
             P.stage_power_cv(cfg, args.model)
         elif cmd == "compare-groups":
@@ -169,11 +174,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             res = analyse_recording(args.recording, models, cfg)
             print("\n".join(res.summary_lines()))
             comparison = None
-            if args.true_label:
+            if args.true_label or args.true_power is not None:
                 from src.model_compare import compare_verdicts
-                comparison = compare_verdicts(res.model_verdicts(), args.true_label)
-                print(f"\nTrue condition: {args.true_label}")
+                comparison = compare_verdicts(res.model_verdicts(), args.true_label,
+                                              true_power=args.true_power)
+                if args.true_label:
+                    print(f"\nTrue condition: {args.true_label}")
+                if args.true_power is not None:
+                    print(f"True power: {args.true_power:g} W")
                 for c in comparison:
+                    if c["kind"] == "power":
+                        verdict = ("nearest trained level right" if c["correct"] else
+                                   "nearest trained level wrong" if c["correct"] is False else
+                                   "true power is not a trained level")
+                        print(f"  {c['model']}: estimate {c['prediction']:.0f} W, error "
+                              f"{c['error_w']:+.0f} W ({verdict})")
+                        continue
                     mark = "RIGHT" if c["correct"] else "WRONG"
                     extra = ("" if c["agreement"] is None else
                              f", {c['agreement']:.0%} of windows agreed")

@@ -14,6 +14,7 @@ about 65 %. A ranking is only a statement about THIS test set unless the interva
 from __future__ import annotations
 
 import math
+import statistics
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 UNUSUAL = "acoustically unusual (unconfirmed)"
@@ -32,8 +33,37 @@ def wilson_interval(k: int, n: int, z: float = 1.96) -> Tuple[float, float]:
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
-def compare_verdicts(verdicts: Sequence[Dict[str, Any]], true_label: str,
-                     normal: str = "normal") -> List[Dict[str, Any]]:
+def summarise_power(window_estimates: Sequence[float], levels: Sequence[float]
+                    ) -> Dict[str, Any]:
+    """One power estimate for a recording from its window estimates.
+
+    ``estimate`` is the median (robust to a few odd windows), ``low``/``high`` the 10th/90th
+    percentiles, ``nearest_level`` the closest power the model was trained on. ``interpolated`` is
+    True when the estimate lies between trained levels (more than 10 % of the gap from both).
+    """
+    vals = sorted(float(v) for v in window_estimates if v is not None and math.isfinite(float(v)))
+    if not vals:
+        raise ValueError("no finite window estimates")
+    lv = sorted(float(x) for x in levels)
+    est = statistics.median(vals)
+    if len(vals) >= 2:
+        q = statistics.quantiles(vals, n=10, method="inclusive")
+        low, high = q[0], q[-1]
+    else:
+        low = high = vals[0]
+    nearest = min(lv, key=lambda x: abs(x - est)) if lv else float("nan")
+    interpolated = False
+    for a, b in zip(lv, lv[1:]):
+        gap = b - a
+        if a + 0.1 * gap < est < b - 0.1 * gap:
+            interpolated = True
+    return {"estimate_w": est, "low_w": low, "high_w": high, "nearest_level_w": nearest,
+            "levels_w": lv, "interpolated": interpolated, "n_windows": len(vals)}
+
+
+def compare_verdicts(verdicts: Sequence[Dict[str, Any]], true_label: Optional[str],
+                     normal: str = "normal", true_power: Optional[float] = None
+                     ) -> List[Dict[str, Any]]:
     """Right / wrong per model for one recording whose true condition is ``true_label``.
 
     Classifier: right when its verdict equals the true condition; ``agreement`` is the share of
@@ -41,9 +71,26 @@ def compare_verdicts(verdicts: Sequence[Dict[str, Any]], true_label: str,
     condition cannot be right (``known_label`` False).
     Anomaly model: right when it calls a non-normal recording unusual, or a normal one normal;
     ``agreement`` is not defined for it.
+    Power model (only when ``true_power`` is given): ``error_w`` = estimate - true power;
+    ``correct`` = nearest trained level equals the true power, or ``None`` when the true power is
+    not one of the trained levels (then only the error is meaningful).
     """
     rows: List[Dict[str, Any]] = []
     for v in verdicts:
+        if v.get("kind") == "power":
+            if true_power is None:
+                continue
+            levels = v.get("levels_w", [])
+            known = any(abs(true_power - lvl) < 1e-6 for lvl in levels)
+            rows.append({
+                "model": v["model"], "kind": "power", "prediction": v["estimate_w"],
+                "true_power_w": float(true_power),
+                "error_w": float(v["estimate_w"]) - float(true_power),
+                "correct": (abs(v["nearest_level_w"] - true_power) < 1e-6) if known else None,
+                "known_label": known, "agreement": None, "probability_of_true_label": None})
+            continue
+        if true_label is None:
+            continue
         if v.get("kind") == "classifier":
             classes = list(v.get("mean_probabilities", {}))
             rows.append({

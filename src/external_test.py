@@ -220,9 +220,41 @@ def _anomaly_metrics(w: pd.DataFrame) -> Dict[str, Any]:
     return res
 
 
+def _power_metrics(w: pd.DataFrame, name: str, levels: List[float]) -> Dict[str, Any]:
+    from .model_compare import summarise_power
+    col = f"{name}_power_w"
+    d = _usable(w)
+    d = d[d[col].notna() & d["laser_power_w"].notna()]
+    res: Dict[str, Any] = {"kind": "power", "levels_w": levels}
+    if d.empty:
+        res["note"] = "no test recordings with a known laser power"
+        return res
+    rows = []
+    for eid, g in d.groupby("experiment_id"):
+        s = summarise_power(g[col].tolist(), levels)
+        true = float(g["laser_power_w"].iloc[0])
+        rows.append({"experiment_id": eid, "true_power_w": true, "estimate_w": s["estimate_w"],
+                     "error_w": s["estimate_w"] - true, "nearest_level_w": s["nearest_level_w"],
+                     "true_level_trained": any(abs(true - x) < 1e-6 for x in levels)})
+    rec = pd.DataFrame(rows)
+    seen = rec[rec["true_level_trained"]]
+    res.update({
+        "recordings": rec.to_dict(orient="records"), "n": int(len(rec)),
+        "mae_w": float(rec["error_w"].abs().mean()),
+        "level_accuracy": (float((seen["nearest_level_w"] == seen["true_power_w"]).mean())
+                           if len(seen) else float("nan")),
+        "n_untrained_levels": int((~rec["true_level_trained"]).sum())})
+    return res
+
+
 def _summary_rows(name: str, res: Dict[str, Any], indep: Dict[str, Any]) -> List[Dict[str, Any]]:
     clean = not indep.get("overlap") and not indep.get("possible_overlap")
     base = {"model": name, "independent": clean if indep.get("checked") else None}
+    if res.get("kind") == "power":
+        if not res.get("n"):
+            return []
+        return [{**base, "level": "recording (power)", "n": res["n"], "mae_w": res["mae_w"],
+                 "accuracy": res["level_accuracy"]}]
     present = res.get("classes_in_test", [])
     base["classes_in_test"] = ",".join(present)
     rows = []
@@ -291,7 +323,11 @@ def evaluate_test_folder(folder: Union[str, Path], models: Sequence[Union[str, P
     rows: List[Dict[str, Any]] = []
     for b in bundles:
         name = b["name"]
-        if b["kind"] == "anomaly":
+        if b["kind"] == "power":
+            if f"{name}_power_w" not in pred:
+                continue
+            res = _power_metrics(pred, name, list(b.get("levels_w", [])))
+        elif b["kind"] == "anomaly":
             if "anomaly_score" not in pred:
                 continue
             res = _anomaly_metrics(pred)
@@ -303,7 +339,8 @@ def evaluate_test_folder(folder: Union[str, Path], models: Sequence[Union[str, P
         metrics[name] = res
         rows.extend(_summary_rows(name, res, indep.get(name, {})))
     summary = pd.DataFrame(rows)
-    ranking = rank_models([_ranking_input(n, r, pred) for n, r in metrics.items()])
+    ranking = rank_models([_ranking_input(n, r, pred) for n, r in metrics.items()
+                           if r["kind"] != "power"])
     rank_df = pd.DataFrame(ranking["table"])
 
     out_dir = Path(out_dir) if out_dir else cfg.paths.reports / "external_test"
@@ -344,6 +381,13 @@ def evaluate_test_folder(folder: Union[str, Path], models: Sequence[Union[str, P
                   "classes and is therefore low by construction.", ""]
     lines += [df_to_markdown(summary), ""]
     for name, res in metrics.items():
+        if res.get("kind") == "power" and res.get("n"):
+            lines += [f"### {name}: estimated laser power", "",
+                      f"Mean absolute error {res['mae_w']:.0f} W over {res['n']} recording(s); "
+                      f"nearest trained level right in {res['level_accuracy']:.0%} "
+                      f"({res['n_untrained_levels']} recording(s) at a power the model was not "
+                      "trained on).", "",
+                      df_to_markdown(pd.DataFrame(res["recordings"])), ""]
         if res.get("per_power"):
             lines += [f"### {name}: per laser power", "",
                       df_to_markdown(pd.DataFrame(res["per_power"])), ""]

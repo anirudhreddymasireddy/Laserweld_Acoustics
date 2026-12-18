@@ -357,6 +357,24 @@ def stage_evaluate_test(cfg: Config, folder: str, models: Optional[Sequence[str]
     return res
 
 
+def stage_power_model(cfg: Config) -> Dict[str, Any]:
+    """Evaluate (leave one group out) and train the power-from-sound model."""
+    from .power_model import evaluate_power_logo, train_power_model
+    feats = load_features(cfg.paths.features_csv)
+    ev = evaluate_power_logo(cfg, feats)
+    o = ev["overall"]
+    _say(f"Leave-one-group-out over {o['n_groups']} groups / {o['n_recordings']} recordings "
+         f"(levels {o['levels_w']} W):")
+    _say(f"  mean absolute error {o['mae_w_seen_levels']:.0f} W, nearest level right "
+         f"{o['level_accuracy_seen_levels']:.0%} (folds whose power level was in training)")
+    if o["n_unseen_level_folds"]:
+        _say(f"  {o['n_unseen_level_folds']} group(s) had no other group at their power: not fair")
+    _say(ev["per_group"].round(1).to_string(index=False))
+    b = train_power_model(cfg, feats)
+    _say(f"\nsaved: {b['path']}\nreport: {cfg.paths.reports / 'power_model_evaluation.md'}")
+    return {"evaluation": ev, "bundle": b}
+
+
 def stage_compare(cfg: Config) -> pd.DataFrame:
     df, csv, md = write_comparison(cfg.paths.reports)
     _say(f"comparison: {csv}, {md}")
@@ -388,5 +406,5 @@ def stage_all(cfg: Config, models: Sequence[str] = ALL_MODELS, overwrite: bool =
 __all__: List[str] = [
     "ALL_MODELS", "stage_init", "stage_label_draft", "stage_synth", "stage_inspect", "stage_clean", "stage_window",
     "stage_features", "stage_spectrograms", "stage_assess", "stage_train", "stage_explain",
-    "stage_compare", "stage_power_cv", "stage_train_final", "stage_evaluate_test", "stage_all", "feature_columns",
+    "stage_compare", "stage_power_cv", "stage_power_model", "stage_train_final", "stage_evaluate_test", "stage_all", "feature_columns",
 ]
