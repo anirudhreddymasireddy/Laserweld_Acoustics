@@ -3,6 +3,7 @@
 Stages (each can be run alone from ``main.py``)
 -----------------------------------------------
 init          create folders and an empty ``data/metadata.csv`` template
+label-draft   draft metadata (labels, laser power) from file/folder names, plus a review list
 synth         write a SYNTHETIC test dataset (software testing only)
 inspect       validate metadata, quality-check every recording, overview plots
 clean         raw -> cleaned recordings (+ processing log per file)
@@ -81,6 +82,17 @@ def stage_synth(root: Optional[Path] = None, seed: int = 0) -> Config:
     _say(SYNTHETIC_WARNING)
     _say(f"wrote {len(meta)} synthetic recordings to {cfg.paths.raw}")
     return cfg
+
+
+def stage_label_draft(cfg: Config, rules_path: Optional[str] = None) -> Dict[str, Any]:
+    """Draft metadata from the file/folder names in ``data/raw`` (never overwrites
+    ``metadata.csv``; writes ``metadata_draft.csv`` and ``label_review.csv``)."""
+    from .labelling import LabelRules, write_draft
+    rules = LabelRules.from_file(rules_path) if rules_path else LabelRules()
+    res = write_draft(cfg.paths.raw, cfg.paths.data, rules)
+    _say(res["summary"])
+    _say(f"\nwritten: {res['draft']}\n         {res['review']}")
+    return res
 
 
 def _load_meta(cfg: Config) -> pd.DataFrame:
@@ -294,7 +306,7 @@ def stage_all(cfg: Config, models: Sequence[str] = ALL_MODELS, overwrite: bool =
 
 
 __all__: List[str] = [
-    "ALL_MODELS", "stage_init", "stage_synth", "stage_inspect", "stage_clean", "stage_window",
+    "ALL_MODELS", "stage_init", "stage_label_draft", "stage_synth", "stage_inspect", "stage_clean", "stage_window",
     "stage_features", "stage_spectrograms", "stage_assess", "stage_train", "stage_explain",
     "stage_compare", "stage_all", "feature_columns",
 ]

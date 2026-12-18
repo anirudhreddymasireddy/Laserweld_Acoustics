@@ -1,0 +1,22 @@
+# Rules for `python main.py label-draft --rules configs/label_rules.yaml`
+# They read the process condition and laser power from file and folder names.
+# The result is only a DRAFT: check it against your experiment log.
+#
+# Matching: names are split into words. A keyword matches a whole word (or 2-3 adjacent
+# words joined), ignoring case and separators: "out_of_focus", "Out-Of-Focus" and
+# "OutOfFocus" all match "outoffocus". "ok" does NOT match "book".
+
+keywords:
+  normal: [normal, good, ok, success, successful]
+  out_of_focus: [defocus, defocused, outoffocus, unfocused]
+  overline: [overline]          # add your own spellings; ask if unsure what to call it
+
+# One capture group each. Examples these read: 500W, 400 w, P300  /  2mm, 0.5mm
+power_patterns:
+  - '(?<![0-9.])(\d{2,4})\s*[wW](?![A-Za-z])'
+  - '(?<![A-Za-z0-9])[pP](\d{2,4})(?![0-9A-Za-z])'
+focus_patterns:
+  - '(?<![0-9.])(\d+(?:\.\d+)?)\s*mm(?![A-Za-z])'   # magnitude only: the sign is not read
+
+power_range_w: [50, 6000]       # values outside are ignored and listed for review
+focus_range_mm: [0, 50]

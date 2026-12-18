@@ -56,7 +56,7 @@ WINDOW_TABLE_COLUMNS = [
     "experiment_id", "window_index", "start_s", "end_s", "start_sample",
     "end_sample", "sample_rate_hz", "phase", "labels", "n_labels",
     "is_synthetic", "defect_onset_s", "defect_end_s", "in_defect_interval",
-    "filename", "channel",
+    "filename", "channel", "laser_power_w",
 ]
 
 
@@ -228,6 +228,7 @@ def window_table_from_signal(n_samples: int, fs: float, experiment_id: str,
         "is_synthetic": bool(row.get("is_synthetic", False)) if row is not None else False,
         "defect_onset_s": onset, "defect_end_s": d_end,
         "in_defect_interval": in_defect,
+        "laser_power_w": _num(row, "laser_power_w"),
         "filename": str(row.get("filename", "")) if row is not None else "",
         "channel": str(row.get("channel", "")) if row is not None else "",
     })

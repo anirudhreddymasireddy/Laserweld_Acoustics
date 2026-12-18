@@ -106,6 +106,7 @@ def experiment_table(df: pd.DataFrame, cfg: Config) -> pd.DataFrame:
         "n_windows": g.size(),
         "is_synthetic": g["is_synthetic"].first() if "is_synthetic" in df else False,
         "sample_rate_hz": g["sample_rate_hz"].first(),
+        "laser_power_w": (g["laser_power_w"].first() if "laser_power_w" in df else np.nan),
     }).reset_index()
     exp["n_labels"] = exp["labels"].map(lambda s: len(parse_labels(s)))
     exp["y_label"] = exp["labels"].map(
@@ -135,6 +136,7 @@ class DatasetAssessment:
     supervised_blockers: List[str] = field(default_factory=list)
     anomaly_blockers: List[str] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
+    power_table: Dict[str, Dict[str, int]] = field(default_factory=dict)   # class -> power -> welds
 
     @property
     def is_synthetic_only(self) -> bool:
@@ -153,6 +155,14 @@ class DatasetAssessment:
             L.append(f"| {c} | {self.experiments_per_class[c]} | "
                      f"{self.windows_per_class.get(c, 0)} | "
                      f"{'yes' if c in self.eligible_classes else 'no: ' + self.excluded_classes.get(c, '')} |")
+        if self.power_table:
+            powers = sorted({p for row in self.power_table.values() for p in row},
+                            key=lambda s: float(s.split()[0]))
+            L += ["", "Welds per class and laser power (check that classes share powers):", "",
+                  "| class | " + " | ".join(powers) + " |", "|---|" + "---|" * len(powers)]
+            for c in sorted(self.power_table):
+                L.append(f"| {c} | " + " | ".join(
+                    str(self.power_table[c].get(p, 0)) for p in powers) + " |")
         L += ["", "## Supervised classification (Decision Tree, Random Forest, XGBoost, CNNs)",
               f"**{'SUPPORTED' if self.supervised_ok else 'NOT SUPPORTED'}**"]
         L += [f"- {b}" for b in self.supervised_blockers]
@@ -162,6 +172,40 @@ class DatasetAssessment:
         if self.notes:
             L += ["", "## Notes and cautions"] + [f"- {n}" for n in self.notes]
         return "\n".join(L) + "\n"
+
+
+def power_balance(lab: pd.DataFrame, classes: Sequence[str], width_w: float = 10.0
+                  ) -> Tuple[Dict[str, Dict[str, int]], List[str]]:
+    """Welds per (class, laser power bin) and warnings about power confounding.
+
+    ``lab`` has one row per weld with ``y_label`` and ``laser_power_w``. If two classes
+    share no laser power, a model can separate them through power-related acoustics
+    without learning anything about the condition itself.
+    """
+    if "laser_power_w" not in lab or lab["laser_power_w"].isna().all():
+        return {}, ["laser_power_w is missing for all welds: cannot check whether laser "
+                    "power is confounded with the class."]
+    notes: List[str] = []
+    n_missing = int(lab["laser_power_w"].isna().sum())
+    if n_missing:
+        notes.append(f"laser_power_w is missing for {n_missing} labelled weld(s); they are "
+                     "left out of the power-balance check.")
+    d = lab[lab["laser_power_w"].notna()].copy()
+    d["power_bin"] = (d["laser_power_w"] / width_w).round() * width_w
+    table: Dict[str, Dict[str, int]] = {}
+    sets: Dict[str, set] = {}
+    for c, g in d.groupby("y_label"):
+        counts = g["power_bin"].value_counts().sort_index()
+        table[str(c)] = {f"{int(p)} W": int(n) for p, n in counts.items()}
+        sets[str(c)] = set(g["power_bin"])
+    cls = [c for c in classes if c in sets]
+    disjoint = [(a, b) for i, a in enumerate(cls) for b in cls[i + 1:] if not (sets[a] & sets[b])]
+    if disjoint:
+        pairs = ", ".join(f"{a} vs {b}" for a, b in disjoint[:5])
+        notes.append(f"CONFOUNDING: these class pairs share no laser power: {pairs}. A model "
+                     "can separate them by power-related sound alone. Record every class at "
+                     "the same power(s) before trusting any result.")
+    return table, notes
 
 
 def assess_dataset(df: pd.DataFrame, cfg: Optional[Config] = None) -> DatasetAssessment:
@@ -194,6 +238,10 @@ def assess_dataset(df: pd.DataFrame, cfg: Optional[Config] = None) -> DatasetAss
             a.excluded_classes[c] = f"{nw} windows < {sc.min_windows_per_class} required"
         else:
             a.eligible_classes.append(c)
+
+    a.power_table, power_notes = power_balance(
+        lab[lab["y_label"].isin(a.eligible_classes)], a.eligible_classes)
+    a.notes.extend(power_notes)
 
     if a.n_multilabel:
         a.notes.append(

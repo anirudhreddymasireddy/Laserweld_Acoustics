@@ -7,3 +7,5 @@ EX005,EX005.wav,porosity;crack,"ILLUSTRATIVE: e.g. CT scan + dye penetrant",500,
 EX006,EX006.wav,process_anomaly,"ILLUSTRATIVE: process log (not an inspection result)",500,20,"EXAMPLE steel",argon,0.0,45000,0,1.2,9.8,0.0,1.0,5.0,6.0,False,"shield-gas flow interrupted on purpose; weld not (yet) inspected"
 EX007,EX007.wav,,,500,20,"EXAMPLE steel",argon,0.0,45000,0,,,,,,,False,"unlabelled: usable for anomaly detection only"
 EX008,EX008.wav,burn_through,"ILLUSTRATIVE: visual inspection",600,20,"EXAMPLE steel",argon,0.0,45000,0,1.2,9.8,0.0,1.0,7.0,7.4,False,"example row"
+EX009,EX009.wav,out_of_focus,"ILLUSTRATIVE: experiment record, focus offset set deliberately",400,20,"EXAMPLE steel",argon,2.0,45000,0,1.2,9.8,0.0,1.0,,,False,"focus offset size is made up"
+EX010,EX010.wav,overline,"ILLUSTRATIVE: experiment record, condition set deliberately",300,20,"EXAMPLE steel",argon,0.0,45000,0,1.2,9.8,0.0,1.0,,,False,"example row"

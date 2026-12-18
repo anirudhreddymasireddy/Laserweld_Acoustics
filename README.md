@@ -15,8 +15,8 @@ and a clean path towards later real-time use.
 
 | | |
 |---|---|
-| Code | ~7,300 lines in `src/`, `main.py`, `dashboard/`; ~2,400 lines of tests (~200 test functions). |
-| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed. |
+| Code | ~7,800 lines in `src/`, `main.py`, `dashboard/`; ~2,700 lines of tests (~225 test functions). |
+| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed, and the 20 file-name parsing tests in `tests/test_labelling_parse.py` were run and pass (they need only the standard library). |
 | **Not yet executed** | The development sandbox had **no network access**, so NumPy, SciPy, librosa, scikit-learn, PyTorch etc. could not be installed. **The test suite and all numerical code have never been run.** Expect some first-run failures (tolerances, library-version differences). |
 | First step for you | `pip install -r requirements.txt && pytest -x -q` and send me the failures; see [Testing](#testing). |
 | No results included | There are no example plots or evaluation reports in this repository, because producing them requires running the code. Section [Quick start](#quick-start-synthetic-data) generates them from **synthetic** data (software test only). No result has been produced from real welds. |
@@ -76,7 +76,10 @@ Look at `synthetic_demo/reports/` (`dataset_assessment.md`, `model_comparison.md
 
 ```bash
 python main.py init                  # creates folders and an empty data/metadata.csv
-# put WAV exports in data/raw/ and fill data/metadata.csv (see data/metadata_example.csv)
+# put WAV exports in data/raw/ (condition and power in file or folder names, see
+# docs/LABELLING_AND_PROCESSING.md), then draft the metadata from the names:
+python main.py label-draft           # -> data/metadata_draft.csv + data/label_review.csv (never overwrites metadata.csv)
+# check the draft against your experiment log, then: cp data/metadata_draft.csv data/metadata.csv
 python main.py inspect               # metadata consistency + quality of every recording
 python main.py clean                 # noise handling -> data/cleaned + per-file processing log
 python main.py window
@@ -92,6 +95,7 @@ streamlit run dashboard/app.py
 ```
 
 Importing recordings from the Apollo software: [docs/IMPORTING_APOLLO_RECORDINGS.md](docs/IMPORTING_APOLLO_RECORDINGS.md).
+Labelling normal / out-of-focus / overline welds at several powers: [docs/LABELLING_AND_PROCESSING.md](docs/LABELLING_AND_PROCESSING.md).
 Open hardware and experiment questions: [docs/ASSUMPTIONS_AND_OPEN_QUESTIONS.md](docs/ASSUMPTIONS_AND_OPEN_QUESTIONS.md).
 
 Settings: `--config configs/example_config.yaml` and/or `--set section.key=value` (repeatable, value parsed as YAML),
@@ -130,8 +134,10 @@ One row per welding experiment. Required: `experiment_id`, `filename`. Everythin
 | `defect_onset_s`, `defect_end_s` | defect timing from inspection (enables detection-latency metrics) |
 | `is_synthetic` | `True` only for generated test data |
 
-Labels (configurable): `normal, process_anomaly, porosity, lack_of_fusion, incomplete_penetration, crack, spatter,
-burn_through, other_defect`. Several defects in one weld: `porosity;crack`. They are stored as multi-label; single-label
+Labels (configurable): `normal, process_anomaly, out_of_focus, overline, porosity, lack_of_fusion,
+incomplete_penetration, crack, spatter, burn_through, other_defect`. `process_anomaly`, `out_of_focus` and `overline` are
+**process-condition** labels (from the logged experimental setting, not from inspection); the rest are meant for
+inspection-confirmed defects. Several defects in one weld: `porosity;crack`. They are stored as multi-label; single-label
 training excludes such welds by default (`split.multilabel_policy`), so multi-label classification can be added later
 without changing the data schema.
 
@@ -157,6 +163,7 @@ without changing the data schema.
 | `evaluation.py` | metrics, FPR/FNR, ROC/PR AUC, weld-level aggregation, detection latency, reports | predictions -> JSON/Markdown | |
 | `explainability.py` | importance plots, permutation importance, SHAP | model bundle -> CSV/PNG | `python main.py explain` |
 | `inference.py` | batch analysis of a new file; streaming scaffold | file -> `InferenceResult` | `python -m src.inference rec.wav` |
+| `labelling.py` | draft metadata (labels, laser power, focus) from file/folder names, with a review list | folder -> `metadata_draft.csv`, `label_review.csv` | `python main.py label-draft` |
 | `synthetic_data.py` | clearly labelled synthetic recordings | -> `synthetic_demo/` | `python -m src.synthetic_data` |
 | `pipeline.py`, `cli_utils.py` | stage functions, shared CLI options | | |
 

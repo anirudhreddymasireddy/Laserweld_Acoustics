@@ -1,0 +1,130 @@
+"""Filename / folder parsing. Standard library only (no numpy, pandas or audio needed)."""
+
+import pytest
+
+from src.labelling import (
+    LabelRules,
+    find_recordings,
+    keyword_hits,
+    parse_directory,
+    parse_path,
+)
+
+RULES = LabelRules()
+
+
+@pytest.mark.parametrize("name,label,power", [
+    ("500W_normal_01.wav", "normal", 500.0),
+    ("400w_good_2.wav", "normal", 400.0),
+    ("300 W success 03.wav", "normal", 300.0),
+    ("500W_overline_01.wav", "overline", 500.0),
+    ("P400_overline_a.wav", "overline", 400.0),
+    ("OutOfFocus_300W_3.wav", "out_of_focus", 300.0),
+    ("out-of-focus_500W_1.wav", "out_of_focus", 500.0),
+    ("400W_out_of_focus_01.wav", "out_of_focus", 400.0),
+    ("500W_defocused.wav", "out_of_focus", 500.0),
+])
+def test_label_and_power_from_file_name(name, label, power):
+    p = parse_path(name, RULES)
+    assert p.labels == [label] and p.power_w == power
+    assert p.status == "ok" and p.problems == []
+    assert p.experiment_id == name.rsplit(".", 1)[0]
+
+
+def test_condition_and_power_from_folders():
+    p = parse_path("500W/overline/run01.wav", RULES)
+    assert p.labels == ["overline"] and p.power_w == 500.0 and p.experiment_id == "run01"
+    p = parse_path("out_of_focus/300W/run7.wav", RULES)
+    assert p.labels == ["out_of_focus"] and p.power_w == 300.0
+    assert parse_path("400W\\normal\\a.wav", RULES).labels == ["normal"]       # Windows path
+
+
+def test_same_label_in_folder_and_name_is_not_a_conflict():
+    p = parse_path("normal/400W_good_1.wav", RULES)
+    assert p.labels == ["normal"] and p.status == "ok" and not p.problems
+
+
+def test_keywords_match_whole_words_only():
+    assert parse_path("book_500W.wav", RULES).status == "no_label"       # 'ok' inside 'book'
+    assert parse_path("abnormal_500W.wav", RULES).status == "no_label"   # 'normal' inside 'abnormal'
+    assert parse_path("goodbye_500W.wav", RULES).status == "no_label"
+    assert keyword_hits("normal_ok", RULES.lookup()) == [("normal", "normal"), ("normal", "ok")]
+
+
+def test_conflicting_keywords_are_left_empty_and_flagged():
+    p = parse_path("normal_overline_500W.wav", RULES)
+    assert p.labels == [] and p.status == "label_conflict"
+    assert any("conflicting keywords" in x for x in p.problems)
+
+
+def test_missing_label_is_flagged_not_guessed():
+    p = parse_path("weld_500W_01.wav", RULES)
+    assert p.labels == [] and p.status == "no_label" and p.power_w == 500.0
+    assert p.needs_review
+
+
+def test_power_problems():
+    assert parse_path("W001_normal.wav", RULES).power_w is None
+    assert any("not found" in x for x in parse_path("W001_normal.wav", RULES).problems)
+    assert parse_path("1.5kW_normal.wav", RULES).power_w is None                 # kW not guessed
+    out = parse_path("9999W_normal.wav", RULES)
+    assert out.power_w is None and any("outside" in x for x in out.problems)
+    conflict = parse_path("400W/500W_normal.wav", RULES)
+    assert conflict.power_w is None and any("conflicting power" in x for x in conflict.problems)
+    same = parse_path("500W/500W_normal.wav", RULES)
+    assert same.power_w == 500.0 and not same.problems                           # same value twice
+
+
+def test_focus_offset_is_read_as_a_magnitude():
+    p = parse_path("500W_out_of_focus_2mm.wav", RULES)
+    assert p.focus_mm == 2.0 and p.labels == ["out_of_focus"]
+    assert parse_path("500W_defocus_0.5 mm.wav", RULES).focus_mm == 0.5
+    assert parse_path("500W_out-of-focus-3mm.wav", RULES).focus_mm == 3.0        # '-' is a separator
+    assert parse_path("500W_normal.wav", RULES).focus_mm is None
+    assert not parse_path("500W_normal.wav", RULES).problems
+
+
+def test_custom_rules():
+    rules = LabelRules(keywords={"normal": ["gut"], "overline": ["ueberlinie", "over line"]})
+    assert parse_path("500W_Gut.wav", rules).labels == ["normal"]
+    assert parse_path("500W_over_line.wav", rules).labels == ["overline"]
+    assert parse_path("500W_normal.wav", rules).status == "no_label"             # default not kept
+
+
+def test_rules_validation():
+    with pytest.raises(ValueError, match="maps to both"):
+        LabelRules(keywords={"normal": ["ok"], "overline": ["O.K."]})
+    with pytest.raises(ValueError, match="non-empty"):
+        LabelRules(keywords={"normal": []})
+    with pytest.raises(ValueError, match="no letters"):
+        LabelRules(keywords={"normal": ["123"]})
+    with pytest.raises(ValueError, match="capture group"):
+        LabelRules(power_patterns=[r"\d+W"])
+    with pytest.raises(ValueError, match="low < high"):
+        LabelRules(power_range_w=(500.0, 100.0))
+    with pytest.raises(KeyError, match="unknown label-rule key"):
+        LabelRules.from_dict({"keyword": {}})
+    assert LabelRules.from_dict({"power_range_w": [10, 1000]}).power_range_w == (10.0, 1000.0)
+
+
+def test_find_and_parse_directory(tmp_path):
+    for rel in ("500W/normal/a.wav", "500W/overline/a.wav", "400W/normal/b.WAV",
+                "notes.txt", ".hidden/x.wav", "c.flac"):
+        f = tmp_path / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b"")
+    assert find_recordings(tmp_path) == ["400W/normal/b.WAV", "500W/normal/a.wav",
+                                         "500W/overline/a.wav", "c.flac"]
+    parses = {p.rel_path: p for p in parse_directory(tmp_path, RULES)}
+    ids = [p.experiment_id for p in parses.values()]
+    assert len(set(ids)) == len(ids) == 4                      # 'a' twice -> made unique
+    assert parses["500W/normal/a.wav"].experiment_id == "500W__normal__a"
+    assert parses["400W/normal/b.WAV"].experiment_id == "b"
+    assert find_recordings(tmp_path / "missing") == []
+
+
+def test_same_stem_with_different_extensions_still_gets_unique_ids(tmp_path):
+    for rel in ("a.wav", "a.flac"):
+        (tmp_path / rel).write_bytes(b"")
+    ids = [p.experiment_id for p in parse_directory(tmp_path, RULES)]
+    assert len(set(ids)) == 2

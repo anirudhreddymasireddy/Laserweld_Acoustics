@@ -5,6 +5,8 @@ Examples
 --------
 # Real data: put WAV files in data/raw/, describe them in data/metadata.csv
 python main.py init
+python main.py label-draft       # drafts data/metadata_draft.csv + data/label_review.csv from names
+# review the draft against the experiment log, then:  cp data/metadata_draft.csv data/metadata.csv
 python main.py inspect
 python main.py clean
 python main.py window
@@ -54,6 +56,8 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     add("init", "create folders and a metadata.csv template")
+    p = add("label-draft", "draft metadata.csv (labels, power) from file/folder names")
+    p.add_argument("--rules", default=None, help="YAML/JSON label rules (default: built-in)")
     add("synth", "generate the SYNTHETIC test dataset")
     p = add("inspect", "validate metadata and quality-check recordings")
     p.add_argument("--plots", type=int, default=3, help="overview plots to save")
@@ -99,6 +103,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         if cmd == "init":
             P.stage_init(cfg)
+        elif cmd == "label-draft":
+            P.stage_label_draft(cfg, args.rules)
         elif cmd == "synth":
             from src.synthetic_data import SYNTHETIC_ROOT
             P.stage_synth(Path(args.root) if args.root else SYNTHETIC_ROOT)

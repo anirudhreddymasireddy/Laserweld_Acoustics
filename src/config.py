@@ -40,8 +40,10 @@ NORMAL_LABEL = "normal"
 UNLABELLED = "unlabelled"
 
 DEFAULT_LABELS: List[str] = [
-    "normal",               # Normal weld (inspection-confirmed)
+    "normal",               # Normal / successful weld
     "process_anomaly",      # Recorded process deviation, NOT a confirmed defect
+    "out_of_focus",         # Deliberately set focus offset (process condition)
+    "overline",             # Deliberately set "overline" condition (process condition)
     "porosity",
     "lack_of_fusion",
     "incomplete_penetration",
@@ -50,6 +52,11 @@ DEFAULT_LABELS: List[str] = [
     "burn_through",
     "other_defect",         # Other inspection-confirmed defect
 ]
+
+# Labels defined by the process condition that was deliberately set and recorded in the
+# experiment log, NOT by post-weld inspection. A model trained on them learns to recognise
+# the condition; it does not by itself tell whether the weld is physically defective.
+PROCESS_CONDITION_LABELS: List[str] = ["process_anomaly", "out_of_focus", "overline"]
 
 # Labels that denote an inspection-confirmed defect (vs. normal / process note).
 CONFIRMED_DEFECT_LABELS: List[str] = [

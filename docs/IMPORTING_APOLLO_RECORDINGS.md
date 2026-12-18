@@ -44,7 +44,8 @@ cfg = Config()
 save_metadata(draft_metadata_from_directory(cfg.paths.raw), cfg.paths.metadata_csv)
 ```
 
-Then fill in from your **experiment records and inspection results** (see `data/metadata_example.csv`):
+If the files are named by condition and power, `python main.py label-draft` fills most of this automatically
+(see [LABELLING_AND_PROCESSING.md](LABELLING_AND_PROCESSING.md)). Then fill in from your **experiment records and inspection results** (see `data/metadata_example.csv`):
 
 | column | meaning |
 |---|---|
@@ -58,8 +59,8 @@ Then fill in from your **experiment records and inspection results** (see `data/
 | `defect_onset_s`, `defect_end_s` | optional; time of a defect from inspection (enables latency metrics) |
 | `is_synthetic` | must be `False` for real recordings |
 
-Allowed labels: `normal, process_anomaly, porosity, lack_of_fusion, incomplete_penetration, crack, spatter,
-burn_through, other_defect` (editable in `src/config.py`). `process_anomaly` records a *process* deviation (for
+Allowed labels: `normal, process_anomaly, out_of_focus, overline, porosity, lack_of_fusion, incomplete_penetration,
+crack, spatter, burn_through, other_defect` (editable in `src/config.py`). `process_anomaly` records a *process* deviation (for
 example a deliberate gas-flow interruption); it is not an inspection-confirmed defect.
 
 Never assign a defect label because the recording "sounds wrong".
