@@ -13,7 +13,9 @@ What this module does, and what it deliberately does not do
   listen to it and confirm or correct it.
 
 The speech detector is a heuristic (voiced speech is periodic at 75-400 Hz, welding noise is
-not; hum is periodic too, but in every frame, so it is not unusual). It will miss whispering,
+not; hum is periodic too, but in every frame, so it is not unusual). A strong steady tone inside
+the 70-600 Hz band that is present only during the weld can hide voices; tones above 600 Hz
+cannot. It will miss whispering,
 unvoiced consonants, distant quiet talking under loud welding noise, and recordings where
 people talk almost all the time. It can also react to other periodic bursts such as a
 squealing tool. Treat the result as a first pass and check the listed intervals.
@@ -151,7 +153,7 @@ def read_sidecar_intervals(path: Union[str, Path]) -> List[LabelledInterval]:
 def detect_speech_like(x: Any, fs: float, ic: InterferenceConfig) -> List[Interval]:
     """Intervals (seconds) where the signal looks like voiced speech.
 
-    Per 32 ms frame (50 % overlap), on the 70-1500 Hz band: the normalised autocorrelation
+    Per 32 ms frame (50 % overlap), on the 70-600 Hz band: the normalised autocorrelation
     peak between the lags of 400 Hz and 75 Hz (``periodicity``), and the log energy. A frame is
     speech-like when its periodicity is high in absolute terms AND clearly above the usual
     periodicity of this recording (robust z-score), AND louder than usual. Because the

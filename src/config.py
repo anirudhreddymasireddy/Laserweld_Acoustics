@@ -205,8 +205,11 @@ class InterferenceConfig:
     enabled: bool = True
     detect_speech: bool = True
     frame_s: float = 0.032
-    f_low_hz: float = 70.0               # analysis band: voice fundamentals and low formants
-    f_high_hz: float = 1500.0
+    # Analysis band: voice fundamentals and their lowest harmonics. Kept low on purpose: a steady
+    # tone inside the band (e.g. at 1200 Hz) is periodic at every lag and would make welding
+    # frames look as periodic as speech, hiding voices.
+    f_low_hz: float = 70.0
+    f_high_hz: float = 600.0
     pitch_min_hz: float = 75.0
     pitch_max_hz: float = 400.0
     min_periodicity: float = 0.5         # normalised autocorrelation peak (1.0 = perfectly periodic)

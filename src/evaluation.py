@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -123,6 +124,14 @@ def _ovr_curves(y_idx: np.ndarray, proba: np.ndarray) -> Tuple[Dict[int, float],
     return aucs, aps
 
 
+def _balanced_accuracy(yt: np.ndarray, yp: np.ndarray) -> float:
+    """Balanced accuracy over the classes present in ``yt`` (a single-class fold is valid; the
+    library warns about it, which is not useful here)."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        return float(balanced_accuracy_score(yt, yp))
+
+
 def classification_metrics(y_true: Sequence[str], y_pred: Sequence[str],
                            classes: Sequence[str],
                            proba: Optional[np.ndarray] = None) -> Dict[str, Any]:
@@ -142,7 +151,7 @@ def classification_metrics(y_true: Sequence[str], y_pred: Sequence[str],
         "n_samples": int(yt.size),
         "classes": classes,
         "accuracy": float(accuracy_score(yt, yp)),
-        "balanced_accuracy": float(balanced_accuracy_score(yt, yp)),
+        "balanced_accuracy": _balanced_accuracy(yt, yp),
         "precision_macro": float(pm), "recall_macro": float(rm), "f1_macro": float(fm),
         "precision_weighted": float(pw), "recall_weighted": float(rw), "f1_weighted": float(fw),
         "per_class": {c: {"precision": float(p[i]), "recall": float(r[i]),
@@ -325,7 +334,8 @@ def plot_roc_pr(is_defect_true: Sequence[bool], score: Sequence[float],
     a2.set_title(f"Precision-recall - {title}", fontsize=9)
     for a in (a1, a2):
         a.grid(alpha=0.3)
-        a.legend(fontsize=8)
+        if a.get_legend_handles_labels()[0]:          # nothing to label when only one class exists
+            a.legend(fontsize=8)
     return fig
 
 

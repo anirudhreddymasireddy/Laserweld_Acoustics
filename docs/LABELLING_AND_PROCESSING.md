@@ -144,8 +144,8 @@ Speech is detected anywhere in the recording (before, during or after the weld) 
 How to mark voices yourself (always works, and overrides doubts about the detector): add the stretch to the
 `exclude_intervals_s` column of `metadata.csv`, in seconds, for example `12.0-13.5;20-21`.
 
-**Limits of the automatic detector.** It looks for voiced speech (periodic between 75 and 400 Hz) that stands out from the
-rest of that recording. It will miss whispering, unvoiced consonants, and quiet talking under loud welding; it can react to
+**Limits of the automatic detector.** It looks for voiced speech (periodic between 75 and 400 Hz, analysed on the 70-600 Hz band) that stands out
+from the rest of that recording; a strong steady tone below 600 Hz that is present only during the weld can hide voices. It will miss whispering, unvoiced consonants, and quiet talking under loud welding; it can react to
 other periodic bursts (a squealing tool); and it cannot work when people talk through most of a recording. It has not been
 tuned on your recordings. **Please listen to the flagged stretches of the first files, and tell me about recordings with
 voices that were missed** (ideally send me the file name and the time).
