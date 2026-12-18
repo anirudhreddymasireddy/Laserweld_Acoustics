@@ -10,7 +10,8 @@ from src.labelling import (
     parse_path,
 )
 
-RULES = LabelRules()
+RULES = LabelRules(group_patterns=[])          # file names below carry no experiment id
+GROUP_RULES = LabelRules()                     # default rules: experiment id like EXP-201
 
 
 @pytest.mark.parametrize("name,label,power", [
@@ -128,3 +129,52 @@ def test_same_stem_with_different_extensions_still_gets_unique_ids(tmp_path):
         (tmp_path / rel).write_bytes(b"")
     ids = [p.experiment_id for p in parse_directory(tmp_path, RULES)]
     assert len(set(ids)) == 2
+
+
+# ------------------------------------------------------- the real folder layout
+USER_LAYOUT = [
+    ("500W/successful/201/EXP-201_successful_500_030EXP-201_successful_500_0.wav",
+     "normal", "EXP-201"),
+    ("500W/fail/over line/EXP-401_fail_500_015EXP-401_fail_500_01.wav", "overline", "EXP-401"),
+    ("500W/fail/out of focus/EXP-400_fail_500_001EXP-400_fail_500_00.wav",
+     "out_of_focus", "EXP-400"),
+]
+
+
+@pytest.mark.parametrize("path,label,group", USER_LAYOUT)
+def test_user_folder_layout(path, label, group):
+    p = parse_path(path, GROUP_RULES)
+    assert p.labels == [label] and p.group_id == group and p.power_w == 500.0
+    assert p.status == "ok" and p.problems == [] and p.focus_mm is None
+
+
+def test_group_id_is_normalised():
+    assert parse_path("500W_normal_exp_7.wav", GROUP_RULES).group_id == "EXP-7"
+    assert parse_path("500W_normal_EXP 12.wav", GROUP_RULES).group_id == "EXP-12"
+    assert parse_path("500W_normal_exp-12_exp_12.wav", GROUP_RULES).group_id == "EXP-12"
+
+
+def test_missing_or_conflicting_experiment_id_is_flagged():
+    p = parse_path("500W/successful/a.wav", GROUP_RULES)
+    assert p.group_id is None and any("no experiment id" in x for x in p.problems)
+    c = parse_path("500W/successful/EXP-1_EXP-2.wav", GROUP_RULES)
+    assert c.group_id is None and any("conflicting experiment ids" in x for x in c.problems)
+
+
+def test_failure_marker_without_type_or_with_normal_keyword_is_flagged():
+    no_type = parse_path("500W/fail/EXP-400_fail_500_001.wav", GROUP_RULES)
+    assert no_type.labels == [] and no_type.status == "no_label"
+    assert any("marked as a failure" in x for x in no_type.problems)
+    clash = parse_path("500W/fail/successful/EXP-9_x.wav", GROUP_RULES)
+    assert clash.labels == [] and clash.status == "label_conflict"
+    assert any("failure marker" in x for x in clash.problems)
+
+
+def test_failure_marker_is_not_a_label_and_validates():
+    assert parse_path("fail/500W_overline.wav", RULES).labels == ["overline"]
+    with pytest.raises(ValueError, match="also a label keyword"):
+        LabelRules(failure_markers=["normal"])
+    with pytest.raises(ValueError, match="capture group"):
+        LabelRules(group_patterns=[r"EXP\d+"])
+    assert parse_path("500W_overline.wav", LabelRules(failure_markers=[],
+                                                      group_patterns=[])).problems == []

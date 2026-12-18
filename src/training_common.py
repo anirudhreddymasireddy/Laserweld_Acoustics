@@ -65,6 +65,20 @@ class InsufficientDataError(RuntimeError):
 # --------------------------------------------------------------------------- #
 # Loading and basic helpers
 # --------------------------------------------------------------------------- #
+GROUP_COL = "group_id"
+
+
+def with_group_col(df: pd.DataFrame) -> pd.DataFrame:
+    """Ensure a ``group_id`` column (the independent unit for all splits). A table
+    without one treats every recording as its own group."""
+    if GROUP_COL in df.columns and df[GROUP_COL].notna().all():
+        return df
+    out = df.copy()
+    base = out["experiment_id"] if GROUP_COL not in out else out[GROUP_COL].fillna(out["experiment_id"])
+    out[GROUP_COL] = base.astype(str)
+    return out
+
+
 def load_features(path: Path) -> pd.DataFrame:
     """Read ``features.csv`` with sane dtypes."""
     path = Path(path)
@@ -72,6 +86,8 @@ def load_features(path: Path) -> pd.DataFrame:
         raise FileNotFoundError(f"{path} not found. Run the feature-extraction stage first.")
     df = pd.read_csv(path)
     df["experiment_id"] = df["experiment_id"].astype(str)
+    df = with_group_col(df)
+    df[GROUP_COL] = df[GROUP_COL].astype(str)
     df["labels"] = df["labels"].fillna("").astype(str)
     if "is_synthetic" in df:
         df["is_synthetic"] = df["is_synthetic"].astype(bool)
@@ -99,10 +115,13 @@ def resolve_single_label(labels: str, policy: str = "exclude") -> Optional[str]:
 
 
 def experiment_table(df: pd.DataFrame, cfg: Config) -> pd.DataFrame:
-    """One row per experiment: labels, resolved label, window count, flags."""
-    g = df.groupby("experiment_id", sort=True)
+    """One row per independent group (``group_id``; by default one recording each):
+    labels, resolved label, window count, flags."""
+    df = with_group_col(df)
+    g = df.groupby(GROUP_COL, sort=True)
     exp = pd.DataFrame({
         "labels": g["labels"].first(),
+        "n_recordings": g["experiment_id"].nunique(),
         "n_windows": g.size(),
         "is_synthetic": g["is_synthetic"].first() if "is_synthetic" in df else False,
         "sample_rate_hz": g["sample_rate_hz"].first(),
@@ -120,7 +139,8 @@ def experiment_table(df: pd.DataFrame, cfg: Config) -> pd.DataFrame:
 @dataclass
 class DatasetAssessment:
     n_windows: int = 0
-    n_experiments: int = 0
+    n_experiments: int = 0          # independent groups (the unit of every split)
+    n_recordings: int = 0
     experiments_per_class: Dict[str, int] = field(default_factory=dict)
     windows_per_class: Dict[str, int] = field(default_factory=dict)
     n_unlabelled: int = 0
@@ -146,7 +166,8 @@ class DatasetAssessment:
         L = ["# Dataset assessment", ""]
         if self.is_synthetic_only:
             L += [f"> **{SYNTHETIC_WARNING}**", ""]
-        L += [f"- windows: **{self.n_windows}**, experiments (welds): **{self.n_experiments}** "
+        L += [f"- windows: **{self.n_windows}**, recordings: **{self.n_recordings}**, "
+              f"independent groups (the unit of every split): **{self.n_experiments}** "
               f"({self.n_real} real, {self.n_synthetic} synthetic)",
               f"- unlabelled welds: {self.n_unlabelled}; multi-label welds: {self.n_multilabel}",
               f"- sampling rate(s): {self.sample_rates_hz} Hz", "",
@@ -221,6 +242,13 @@ def assess_dataset(df: pd.DataFrame, cfg: Optional[Config] = None) -> DatasetAss
     a.n_windows = int(len(d))
     exp = experiment_table(d, cfg)
     a.n_experiments = int(len(exp))
+    a.n_recordings = int(d["experiment_id"].nunique())
+    mixed_groups = d.groupby(GROUP_COL)["labels"].nunique() if GROUP_COL in d else None
+    if mixed_groups is not None and (mixed_groups > 1).any():
+        msg = ("some groups contain recordings with different labels: "
+               f"{mixed_groups.index[mixed_groups > 1].tolist()[:5]}")
+        a.supervised_blockers.append(msg)
+        a.anomaly_blockers.append(msg)
     a.n_unlabelled = int((exp["n_labels"] == 0).sum())
     a.n_multilabel = int((exp["n_labels"] > 1).sum())
     a.n_synthetic = int(exp["is_synthetic"].sum())
@@ -323,20 +351,30 @@ class SplitResult:
     seed: int
 
     def ids(self) -> Dict[str, List[str]]:
+        """Recording IDs per partition."""
         return {k: sorted(getattr(self, k)["experiment_id"].unique().tolist())
+                for k in ("train", "val", "test")}
+
+    def group_ids(self) -> Dict[str, List[str]]:
+        """Group IDs (the unit that was split) per partition."""
+        return {k: sorted(with_group_col(getattr(self, k))[GROUP_COL].unique().tolist())
                 for k in ("train", "val", "test")}
 
 
 def assert_no_leakage(*parts: pd.DataFrame) -> None:
-    """Raise if any ``experiment_id`` appears in more than one partition."""
-    seen: Dict[str, int] = {}
-    for i, p in enumerate(parts):
-        for eid in p["experiment_id"].unique():
-            if eid in seen and seen[eid] != i:
-                raise AssertionError(
-                    f"DATA LEAKAGE: experiment {eid!r} appears in partitions "
-                    f"{seen[eid]} and {i}")
-            seen[eid] = i
+    """Raise if any recording (``experiment_id``) or group (``group_id``) appears in more
+    than one partition."""
+    for col in ("experiment_id", GROUP_COL):
+        if not all(col in p.columns for p in parts):
+            continue
+        seen: Dict[str, int] = {}
+        for i, p in enumerate(parts):
+            for eid in p[col].unique():
+                if eid in seen and seen[eid] != i:
+                    raise AssertionError(
+                        f"DATA LEAKAGE: {col} {eid!r} appears in partitions "
+                        f"{seen[eid]} and {i}")
+                seen[eid] = i
 
 
 def _hold_out(labels_by_exp: pd.Series, frac: float, rng: np.random.Generator,
@@ -364,11 +402,17 @@ def grouped_split(df: pd.DataFrame, cfg: Config, y_col: str = "y_label",
                   need_val: bool = False) -> SplitResult:
     """Stratified train / (val) / test split by complete experiment.
 
-    ``df`` must contain ``experiment_id`` and ``y_col`` (one label per
-    experiment). All windows of an experiment go to the same partition.
+    ``df`` must contain ``y_col`` and ``group_id`` (else each recording is its own
+    group). All windows of a group, hence of every recording in it, go to the same
+    partition, and all recordings of a group must share one label.
     """
     sc = cfg.split
-    per_exp = df.groupby("experiment_id")[y_col].first()
+    df = with_group_col(df)
+    n_labels = df.groupby(GROUP_COL)[y_col].nunique()
+    if (n_labels > 1).any():
+        raise ValueError("groups with recordings of different labels cannot be split as one "
+                         f"unit: {n_labels.index[n_labels > 1].tolist()[:5]}")
+    per_exp = df.groupby(GROUP_COL)[y_col].first()
     rng = np.random.default_rng(sc.seed)
     train_ids, test_ids = _hold_out(per_exp, sc.test_size, rng, require_each_class=True)
     val_ids: List[str] = []
@@ -379,9 +423,9 @@ def grouped_split(df: pd.DataFrame, cfg: Config, y_col: str = "y_label",
             raise InsufficientDataError(
                 "not enough welds per class to build a validation set "
                 "(need >= 2 training welds in at least one class)")
-    tr = df[df["experiment_id"].isin(train_ids)].copy()
-    va = df[df["experiment_id"].isin(val_ids)].copy()
-    te = df[df["experiment_id"].isin(test_ids)].copy()
+    tr = df[df[GROUP_COL].isin(train_ids)].copy()
+    va = df[df[GROUP_COL].isin(val_ids)].copy()
+    te = df[df[GROUP_COL].isin(test_ids)].copy()
     assert_no_leakage(tr, va, te)
     return SplitResult(tr, va, te, sorted(per_exp.unique().tolist()), sc.seed)
 
@@ -410,12 +454,13 @@ def make_group_cv(train: pd.DataFrame, cfg: Config, y_col: str = "y_label"
     """Group-aware, stratified CV folds (lists of index arrays), or ``None`` if
     there are too few welds per class for >= 2 folds."""
     from sklearn.model_selection import StratifiedGroupKFold
-    per_class = train.groupby(y_col)["experiment_id"].nunique()
+    train = with_group_col(train)
+    per_class = train.groupby(y_col)[GROUP_COL].nunique()
     n_splits = min(cfg.split.cv_folds, int(per_class.min()))
     if n_splits < 2:
         return None
     cv = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=cfg.split.seed)
-    return list(cv.split(train, train[y_col], train["experiment_id"]))
+    return list(cv.split(train, train[y_col], train[GROUP_COL]))
 
 
 # --------------------------------------------------------------------------- #
@@ -483,6 +528,7 @@ def evaluate_predictions(name: str, test: pd.DataFrame, proba: np.ndarray,
         "window_level": window, "weld_level": weld,
         "weld_level_predictions": weld_df.to_dict(orient="records"),
         "n_test_welds": int(t["experiment_id"].nunique()),
+        "n_test_groups": int(with_group_col(t)[GROUP_COL].nunique()),
         "notes": ["Window labels are inherited from the weld.",
                   "Weld-level metrics rest on very few test welds; wide uncertainty."],
     }
@@ -507,7 +553,8 @@ def evaluate_predictions(name: str, test: pd.DataFrame, proba: np.ndarray,
                  "detection_rate": lat.get("detection_rate"),
                  "median_latency_s": lat.get("median_latency_s"),
                  "normal_weld_false_alarm_rate": lat.get("normal_weld_false_alarm_rate"),
-                 "n_test_welds": payload["n_test_welds"]}
+                 "n_test_welds": payload["n_test_welds"],
+                 "n_test_groups": payload["n_test_groups"]}
         summary[0].update(extra)
         figures["roc_pr_not_normal"] = plot_roc_pr(true_def, score, "not-normal vs normal")
     payload["summary"] = summary

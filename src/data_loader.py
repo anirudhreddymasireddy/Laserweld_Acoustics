@@ -19,7 +19,8 @@ Inputs / outputs
 Metadata schema (``data/metadata.csv``)
 ---------------------------------------
 Required: ``experiment_id``, ``filename``
-Optional: ``labels`` (``;``-separated, empty => unlabelled), ``label_source``,
+Optional: ``group_id`` (independent unit for splits, e.g. one experiment with many
+recordings; blank => the recording itself), ``labels`` (``;``-separated, empty => unlabelled), ``label_source``,
 ``laser_power_w``, ``weld_speed_mm_s``, ``material``, ``shield_gas``,
 ``focus_position_mm``, ``sample_rate_hz`` (informational, cross-checked),
 ``channel``, ``weld_start_s``, ``weld_end_s``, ``noise_ref_start_s``,
@@ -57,7 +58,7 @@ AUDIO_EXTENSIONS = {".wav", ".flac", ".aif", ".aiff", ".ogg"}
 
 REQUIRED_METADATA_COLUMNS = ["experiment_id", "filename"]
 OPTIONAL_METADATA_COLUMNS = [
-    "labels", "label_source", "laser_power_w", "weld_speed_mm_s", "material",
+    "group_id", "labels", "label_source", "laser_power_w", "weld_speed_mm_s", "material",
     "shield_gas", "focus_position_mm", "sample_rate_hz", "channel",
     "weld_start_s", "weld_end_s", "noise_ref_start_s", "noise_ref_end_s",
     "defect_onset_s", "defect_end_s", "is_synthetic", "notes",
@@ -361,6 +362,10 @@ def load_metadata(path: Union[str, Path]) -> pd.DataFrame:
     for col in NUMERIC_METADATA_COLUMNS:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df["experiment_id"] = df["experiment_id"].astype(str).str.strip()
+    # group_id = the independent unit used for train/test splits (e.g. one experiment with
+    # many recordings). Blank means "this recording is its own group".
+    df["group_id"] = df["group_id"].fillna("").astype(str).str.strip()
+    df["group_id"] = df["group_id"].where(df["group_id"] != "", df["experiment_id"])
     df["labels"] = df["labels"].fillna("").astype(str)
     df["is_synthetic"] = (df["is_synthetic"].astype(str).str.strip().str.lower()
                           .isin({"1", "true", "yes", "y", "t"}))
@@ -394,6 +399,13 @@ def validate_metadata(meta: pd.DataFrame,
     dup = meta["experiment_id"][meta["experiment_id"].duplicated()].unique()
     for eid in dup:
         issues.append(MetadataIssue("error", eid, "duplicate experiment_id"))
+
+    if "group_id" in meta:
+        mixed = meta.groupby("group_id")["labels"].nunique()
+        for gid in mixed.index[mixed > 1]:
+            issues.append(MetadataIssue(
+                "warning", str(gid), "recordings of this group_id carry different labels; "
+                "a group is split as one unit, so check the labels or the group_id"))
 
     for _, row in meta.iterrows():
         eid = str(row["experiment_id"])

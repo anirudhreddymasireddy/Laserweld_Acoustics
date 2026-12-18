@@ -53,7 +53,7 @@ from .data_loader import (
 logger = logging.getLogger(__name__)
 
 WINDOW_TABLE_COLUMNS = [
-    "experiment_id", "window_index", "start_s", "end_s", "start_sample",
+    "experiment_id", "group_id", "window_index", "start_s", "end_s", "start_sample",
     "end_sample", "sample_rate_hz", "phase", "labels", "n_labels",
     "is_synthetic", "defect_onset_s", "defect_end_s", "in_defect_interval",
     "filename", "channel", "laser_power_w",
@@ -195,6 +195,14 @@ def _num(row: Any, key: str) -> float:
     return float(v) if v is not None and pd.notna(v) else np.nan
 
 
+def _group(row: Any, experiment_id: str) -> str:
+    """group_id of a metadata row; falls back to the recording's own ID."""
+    v = row.get("group_id") if row is not None else None
+    if v is None or (isinstance(v, float) and np.isnan(v)) or not str(v).strip():
+        return experiment_id
+    return str(v).strip()
+
+
 def window_table_from_signal(n_samples: int, fs: float, experiment_id: str,
                              seg: SegmentationConfig,
                              weld_interval: Optional[WeldInterval] = None,
@@ -218,6 +226,7 @@ def window_table_from_signal(n_samples: int, fs: float, experiment_id: str,
         in_defect = (t1 > onset) & (t0 < stop)
     df = pd.DataFrame({
         "experiment_id": experiment_id,
+        "group_id": _group(row, experiment_id),
         "window_index": np.arange(n, dtype=int),
         "start_s": t0, "end_s": t1,
         "start_sample": starts, "end_sample": ends,

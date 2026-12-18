@@ -16,7 +16,7 @@ and a clean path towards later real-time use.
 | | |
 |---|---|
 | Code | ~7,800 lines in `src/`, `main.py`, `dashboard/`; ~2,700 lines of tests (~225 test functions). |
-| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed, and the 20 file-name parsing tests in `tests/test_labelling_parse.py` were run and pass (they need only the standard library). |
+| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed, and the 33 standard-library-only tests (`tests/test_labelling_parse.py`, `tests/test_inventory.py`) were run and pass. Everything that needs numpy, pandas, scikit-learn or PyTorch is untested. |
 | **Not yet executed** | The development sandbox had **no network access**, so NumPy, SciPy, librosa, scikit-learn, PyTorch etc. could not be installed. **The test suite and all numerical code have never been run.** Expect some first-run failures (tolerances, library-version differences). |
 | First step for you | `pip install -r requirements.txt && pytest -x -q` and send me the failures; see [Testing](#testing). |
 | No results included | There are no example plots or evaluation reports in this repository, because producing them requires running the code. Section [Quick start](#quick-start-synthetic-data) generates them from **synthetic** data (software test only). No result has been produced from real welds. |
@@ -124,6 +124,7 @@ One row per welding experiment. Required: `experiment_id`, `filename`. Everythin
 
 | column | meaning |
 |---|---|
+| `group_id` | independent unit for train/test splits, e.g. the experiment (`EXP-201`) that produced many recordings; blank = the recording is its own group |
 | `labels` | `;`-separated inspection-confirmed labels; **empty = unlabelled** (usable for anomaly detection only) |
 | `label_source` | how the label was obtained (CT, metallography ...); a warning is issued if missing |
 | `laser_power_w`, `weld_speed_mm_s`, `material`, `shield_gas`, `focus_position_mm` | process record (the real power per weld, not the nominal 500 W) |

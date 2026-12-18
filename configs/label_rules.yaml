@@ -18,5 +18,14 @@ power_patterns:
 focus_patterns:
   - '(?<![0-9.])(\d+(?:\.\d+)?)\s*mm(?![A-Za-z])'   # magnitude only: the sign is not read
 
+# Words that mean "this weld failed" without naming the type. They are NOT labels: a path
+# with one of them but no failure type, or one that also says "successful", goes to the review list.
+failure_markers: [fail, failed, failure]
+
+# Experiment id (one capture group). All recordings of one experiment form ONE group that is
+# never split between training and test data. Examples read: EXP-201, exp_7, EXP 12
+group_patterns:
+  - '(?i)(EXP[-_ ]?\d+)'
+
 power_range_w: [50, 6000]       # values outside are ignored and listed for review
 focus_range_mm: [0, 50]

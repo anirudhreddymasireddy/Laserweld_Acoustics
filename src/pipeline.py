@@ -167,6 +167,9 @@ def stage_features(cfg: Config) -> pd.DataFrame:
         windows = pd.read_csv(cfg.paths.windows_csv)
         windows["experiment_id"] = windows["experiment_id"].astype(str)
         windows["labels"] = windows["labels"].fillna("").astype(str)
+        if "group_id" not in windows:
+            windows["group_id"] = windows["experiment_id"]
+        windows["group_id"] = windows["group_id"].astype(str)
         windows["filename"] = windows["filename"].fillna("").astype(str)
         windows["channel"] = windows["channel"].fillna("").astype(str)
         windows["is_synthetic"] = windows["is_synthetic"].astype(bool)

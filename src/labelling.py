@@ -82,9 +82,19 @@ class LabelRules:
     power_range_w: Tuple[float, float] = (50.0, 6000.0)
     focus_range_mm: Tuple[float, float] = (0.0, 50.0)
     label_source: str = DEFAULT_LABEL_SOURCE
+    # Words that say "this weld failed" without naming the type. They are not labels: they
+    # only catch contradictions (a 'fail' path that also says 'successful') and files filed
+    # under 'fail' with no failure type.
+    failure_markers: List[str] = field(default_factory=lambda: ["fail", "failed", "failure"])
+    # Experiment ID read from the path (one capture group). All recordings of one experiment
+    # form ONE group that is never split between training and test data.
+    group_patterns: List[str] = field(default_factory=lambda: [r"(?i)(EXP[-_ ]?\d+)"])
 
     def __post_init__(self) -> None:
         self.validate()
+
+    def marker_lookup(self) -> Dict[str, str]:
+        return {_squash(m): "failure" for m in self.failure_markers}
 
     def lookup(self) -> Dict[str, str]:
         """Squashed keyword -> label."""
@@ -106,7 +116,13 @@ class LabelRules:
                 if key in seen and seen[key] != label:
                     raise ValueError(f"keyword {kw!r} maps to both {seen[key]!r} and {label!r}")
                 seen[key] = label
-        for pat in [*self.power_patterns, *self.focus_patterns]:
+        keys = {_squash(k) for kws in self.keywords.values() for k in kws}
+        for m in self.failure_markers:
+            if not _squash(m):
+                raise ValueError(f"failure marker {m!r} has no letters")
+            if _squash(m) in keys:
+                raise ValueError(f"failure marker {m!r} is also a label keyword")
+        for pat in [*self.power_patterns, *self.focus_patterns, *self.group_patterns]:
             if re.compile(pat).groups != 1:
                 raise ValueError(f"pattern {pat!r} must have exactly one capture group")
         for name in ("power_range_w", "focus_range_mm"):
@@ -147,6 +163,7 @@ class FileParse:
     matched_keywords: List[str]
     power_w: Optional[float]
     focus_mm: Optional[float]
+    group_id: Optional[str]
     status: str                        # "ok" | "no_label" | "label_conflict"
     problems: List[str] = field(default_factory=list)
 
@@ -170,6 +187,14 @@ def keyword_hits(part: str, lookup: Dict[str, str]) -> List[Tuple[str, str]]:
             if cand in lookup:
                 hits.append((lookup[cand], cand))
     return hits
+
+
+def _strings(parts: Sequence[str], patterns: Sequence[str]) -> List[str]:
+    out: List[str] = []
+    for part in parts:
+        for pat in patterns:
+            out += [m.group(1) for m in re.finditer(pat, part)]
+    return out
 
 
 def _numbers(parts: Sequence[str], patterns: Sequence[str]) -> List[float]:
@@ -210,6 +235,29 @@ def parse_path(rel_path: str, rules: LabelRules) -> FileParse:
     else:
         status = "ok"
 
+    marker_lookup = rules.marker_lookup()
+    marked_fail = any(keyword_hits(part, marker_lookup) for part in parts)
+    if marked_fail and labels == ["normal"]:
+        status = "label_conflict"
+        problems.append("path contains a failure marker (e.g. 'fail') and a normal keyword; "
+                        "label left empty")
+        labels = []
+    elif marked_fail and not labels and status == "no_label":
+        problems[:] = ["marked as a failure, but no failure type keyword found "
+                       "(add the type to the folder or file name, or to the rules)"]
+
+    groups = sorted({re.sub(r"[-_ ]+", "-", g).upper()
+                     for g in _strings(parts, rules.group_patterns)})
+    group: Optional[str] = None
+    if len(groups) == 1:
+        group = groups[0]
+    elif len(groups) > 1:
+        problems.append(f"conflicting experiment ids {groups}; group left empty "
+                        "(each recording becomes its own group)")
+    elif rules.group_patterns:
+        problems.append("no experiment id found: this recording is treated as its own group "
+                        "(recordings of one experiment would then be split apart)")
+
     lo, hi = rules.power_range_w
     inside, outside = _split_range(_numbers(parts, rules.power_patterns), lo, hi)
     power: Optional[float] = None
@@ -233,8 +281,8 @@ def parse_path(rel_path: str, rules: LabelRules) -> FileParse:
         problems.append(f"conflicting focus values {f_in} mm; left empty")
 
     return FileParse(rel_path=str(rel), experiment_id=rel.stem, labels=labels,
-                     matched_keywords=kws, power_w=power, focus_mm=focus, status=status,
-                     problems=problems)
+                     matched_keywords=kws, power_w=power, focus_mm=focus, group_id=group,
+                     status=status, problems=problems)
 
 
 def find_recordings(directory: Union[str, Path]) -> List[str]:
@@ -297,6 +345,7 @@ def draft_metadata(directory: Union[str, Path], rules: Optional[LabelRules] = No
         row.update({
             "experiment_id": fp.experiment_id,
             "filename": fp.rel_path,
+            "group_id": fp.group_id or "",
             "labels": ";".join(fp.labels),
             "label_source": (f"{rules.label_source} ['{fp.matched_keywords[0]}']"
                              if fp.labels else ""),
@@ -316,19 +365,35 @@ def draft_metadata(directory: Union[str, Path], rules: Optional[LabelRules] = No
     return meta, rev
 
 
-def class_power_table(meta: Any, width_w: float = 10.0) -> Any:
-    """Welds per label and laser-power bin (a quick look at confounding)."""
+def _group_series(meta: Any) -> Any:
+    g = meta["group_id"].fillna("").astype(str) if "group_id" in meta else None
+    if g is None:
+        return meta["experiment_id"].astype(str)
+    return g.where(g != "", meta["experiment_id"].astype(str))
+
+
+def class_power_table(meta: Any, width_w: float = 10.0, unit: str = "recording") -> Any:
+    """Count per label and laser-power bin (a quick look at confounding).
+
+    ``unit="recording"`` counts files; ``unit="group"`` counts independent groups
+    (experiments), which is what limits training and testing."""
     import pandas as pd
     lab = meta["labels"].fillna("").astype(str).replace("", "unlabelled")
     p = pd.to_numeric(meta["laser_power_w"], errors="coerce")
     binned = ((p / width_w).round() * width_w).map(
         lambda v: f"{int(v)} W" if pd.notna(v) else "unknown")
+    if unit == "group":
+        return pd.crosstab(lab, binned, values=_group_series(meta),
+                           aggfunc="nunique").fillna(0).astype(int)
     return pd.crosstab(lab, binned)
 
 
 def summary_text(meta: Any, review: Any) -> str:
     lines = [f"{len(meta)} recording(s) found; {len(review)} need review.", ""]
-    lines += ["Welds per label and laser power:", class_power_table(meta).to_string(), ""]
+    lines += ["Recordings per label and laser power:", class_power_table(meta).to_string(), "",
+              "INDEPENDENT GROUPS (experiments) per label and laser power; this is what limits "
+              "training and testing, because a group is never split:",
+              class_power_table(meta, unit="group").to_string(), ""]
     if len(review):
         lines += ["Needs review (see label_review.csv):"]
         for _, r in review.head(15).iterrows():

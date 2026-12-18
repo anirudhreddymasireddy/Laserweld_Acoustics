@@ -38,15 +38,40 @@ assumed. Export every recording to **WAV** from the Apollo software first (see
 [IMPORTING_APOLLO_RECORDINGS.md](IMPORTING_APOLLO_RECORDINGS.md) for what to check: sampling rate, scaling, no automatic
 normalisation, the microphone channel). If the software cannot export WAV, tell me what formats it offers.
 
-## 4. Organise the files so the condition can be read from the names
+## 4. Put the files where the project expects them
 
-Either put the condition and power in the file name, or in folders (or both):
+**Your layout works as it is.** Copy the folders below `Laser_audio/data/` (`500W`, `400W`, ...) into
+`laser-weld-acoustics/data/raw/`, keeping the sub-folders:
 
 ```
-data/raw/500W_normal_01.wav            data/raw/500W/normal/run01.wav
-data/raw/400W_out_of_focus_2mm_03.wav  data/raw/400W/out_of_focus/run03.wav
-data/raw/300W_overline_02.wav          data/raw/300W/overline/run02.wav
+data/raw/500W/successful/201/EXP-201_successful_500_030....wav        -> normal, 500 W, group EXP-201
+data/raw/500W/fail/over line/EXP-401_fail_500_015....wav              -> overline, 500 W, group EXP-401
+data/raw/500W/fail/out of focus/EXP-400_fail_500_001....wav           -> out_of_focus, 500 W, group EXP-400
 ```
+
+The power comes from the `500W` folder, the condition from `successful` / `over line` / `out of focus`, and the
+experiment from `EXP-nnn` in the file name. `fail` alone is only a marker: a file under `fail` with no type, or a path
+that says both `fail` and `successful`, is listed for review instead of being labelled.
+
+Other naming schemes work too, as long as the condition and power appear in the file or folder names:
+`500W_normal_01.wav`, `400W_out_of_focus_2mm_03.wav`, `300W/overline/run02.wav`.
+
+### What is a "group"?
+
+Recordings from one experiment (all the `EXP-201` files) are very likely similar to each other: same plate, same setup,
+often consecutive pieces of one run. If some of them were used for training and others for testing, the test result would
+look far better than it really is, because the model would only have to recognise a setup it has already heard.
+Therefore **the unit that is split is the group (`group_id`, here the experiment), never the single file.**
+
+Consequences:
+
+* What limits training is the number of **independent groups per class**, not the number of files. 30 files from one
+  experiment still count as one. `assess` and the draft summary show both numbers.
+* A class needs at least 2 groups to be split at all, and the default minimum is 4 (`split.min_experiments_per_class`).
+  With fewer, training is refused with the reason. Then more independent experiments are needed (other plates, other days,
+  other powers); no code change can replace them.
+* If the numbered files of one experiment are in fact separate, independent welds, say so and I will make each file its
+  own group. The safe default is to keep an experiment together.
 
 Recognised by default: power as `500W`, `500 w` or `P500`; condition words `normal / good / ok / success`,
 `out_of_focus / defocus / defocused / unfocused` (any capitalisation or separators), `overline`; optional focus offset as
@@ -61,7 +86,7 @@ python main.py label-draft                  # or: --rules configs/label_rules.ya
 
 This writes two files and **never touches `data/metadata.csv`**:
 
-* `data/metadata_draft.csv` proposed rows: labels, laser power, focus offset, sampling rate (read from each file).
+* `data/metadata_draft.csv` proposed rows: labels, group (experiment), laser power, focus offset, sampling rate (read from each file).
 * `data/label_review.csv` every file the rules could not settle, with the reason: no keyword, conflicting keywords (for
   example `normal` and `overline` in one name), missing or conflicting power, unreadable file.
 
@@ -114,7 +139,9 @@ independent). Splits are by whole weld, so the held-out test welds are unseen ru
 
 1. **What exactly is "overline"** and how was it produced? (Beam moved off the seam, a second pass over an existing line,
    something else?) It decides how the label is described and whether other labels apply.
-2. How many welds exist per condition and power, and are repeats independent runs?
+2. **What is one `EXP-nnn`, and what is one numbered file inside it?** One plate with 15 to 30 separate welds, or one
+   run cut into pieces? How many different EXP numbers exist per power and condition? (This sets how many independent
+   groups there are.)
 3. Were the failed welds inspected afterwards, and were they actually defective?
 4. Which focus offsets were used (size and direction)? Direction is not read from file names.
 5. Does every recording start with 0.5-1 s of background-only sound before the laser starts? (Needed for spectral noise
