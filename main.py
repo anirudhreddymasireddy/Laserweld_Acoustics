@@ -154,7 +154,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elif cmd == "infer":
             from src.inference import analyse_recording, list_models
             models = args.models if args.models is not None else list_models(cfg.paths.models)
-            print("\n".join(analyse_recording(args.recording, models, cfg).summary_lines()))
+            if not models:
+                print("no trained models found in models/ (run train-final / train first)")
+            res = analyse_recording(args.recording, models, cfg)
+            print("\n".join(res.summary_lines()))
+            out = cfg.paths.reports / "inference"
+            out.mkdir(parents=True, exist_ok=True)
+            res.windows.to_csv(out / f"{res.name}_windows.csv", index=False)
+            from src.evaluation import save_json
+            save_json({"recording": str(args.recording), "verdicts": res.model_verdicts(),
+                       "warnings": res.warnings, "processing": res.processing.description(),
+                       "events": res.events.to_dict(orient="records")},
+                      out / f"{res.name}_verdict.json")
+            print(f"\nsaved: {out / (res.name + '_verdict.json')}")
     except (FileNotFoundError, ValueError, P.InsufficientDataError) as exc:
         print(f"\nSTOPPED: {exc}", file=sys.stderr)
         return 1

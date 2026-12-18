@@ -135,6 +135,43 @@ class InferenceResult:
     is_synthetic_model: bool = False
     disclaimer: str = EXPERIMENTAL_WARNING
 
+    def model_verdicts(self) -> List[Dict[str, Any]]:
+        """One verdict per model for the whole recording.
+
+        Classifier: the class with the highest MEAN probability over the usable welding windows
+        (same rule as the recording-level evaluation), with the share of windows voting for
+        each class. Anomaly model: whether any flagged event occurred, with the highest score.
+        """
+        w = self.windows
+        use = (w["phase"] == "weld") & ~w["excluded"].astype(bool)
+        d = w[use] if use.any() else w[~w["excluded"].astype(bool)]
+        out: List[Dict[str, Any]] = []
+        for name in self.models_run:
+            prefix = f"{name}_proba_"
+            pcols = [c for c in w.columns if c.startswith(prefix)]
+            if pcols and f"{name}_pred" in w:
+                classes = [c[len(prefix):] for c in pcols]
+                mean = d[pcols].mean()
+                k = int(np.argmax(mean.to_numpy()))
+                votes = d[f"{name}_pred"].value_counts(normalize=True)
+                out.append({
+                    "model": name, "kind": "classifier", "verdict": classes[k],
+                    "mean_probability": float(mean.iloc[k]),
+                    "mean_probabilities": {c: float(mean[pc]) for c, pc in zip(classes, pcols)},
+                    "window_votes": {c: float(votes.get(c, 0.0)) for c in classes},
+                    "n_windows": int(len(d))})
+            elif "anomaly_score" in w and name not in {o["model"] for o in out}:
+                ev = bool(d["anomaly_event"].astype(bool).any()) if "anomaly_event" in d else False
+                out.append({
+                    "model": name, "kind": "anomaly",
+                    "verdict": ("acoustically unusual (unconfirmed)" if ev
+                                else "within the learned normal range"),
+                    "max_score": float(d["anomaly_score"].max()),
+                    "threshold": float(w["anomaly_threshold"].iloc[0]),
+                    "flagged_windows": int(d["anomaly_flag"].astype(bool).sum()),
+                    "n_windows": int(len(d))})
+        return out
+
     def summary_lines(self) -> List[str]:
         L = [f"Recording: {self.name}  ({self.duration_s:.2f} s at {self.sample_rate_hz:g} Hz)",
              f"Weld interval: {self.weld_interval.start_s:.2f}-{self.weld_interval.end_s:.2f} s "
@@ -146,6 +183,19 @@ class InferenceResult:
         if n_ex:
             L.append(f"{n_ex} window(s) excluded from alarms (voices or manual marks); see the "
                      "processing log for the intervals.")
+        verdicts = self.model_verdicts()
+        if verdicts:
+            L.append("Model verdicts (whole recording, welding windows):")
+        for v in verdicts:
+            if v["kind"] == "classifier":
+                votes = ", ".join(f"{c} {s:.0%}" for c, s in
+                                  sorted(v["window_votes"].items(), key=lambda kv: -kv[1]))
+                L.append(f"  {v['model']}: {v['verdict']} (mean probability "
+                         f"{v['mean_probability']:.2f}; windows: {votes}; n={v['n_windows']})")
+            else:
+                L.append(f"  {v['model']}: {v['verdict']} (max score {v['max_score']:.3f}, "
+                         f"threshold {v['threshold']:.3f}, {v['flagged_windows']} of "
+                         f"{v['n_windows']} windows above it)")
         if self.is_synthetic_model:
             L.append(SYNTHETIC_WARNING)
         L.append(self.disclaimer)

@@ -75,6 +75,9 @@ class LabelRules:
     power_patterns: List[str] = field(default_factory=lambda: [
         r"(?<![0-9.])(\d{2,4})\s*[wW](?![A-Za-z])",        # 500W, 500 w, 500W_
         r"(?<![A-Za-z0-9])[pP](\d{2,4})(?![0-9A-Za-z])",   # P500
+        # number right after the condition word: "success_250_003", "fail_300_006"
+        r"(?i)(?:success(?:ful)?|fail(?:ed|ure)?)[-_ ]([1-9]\d{1,3})(?![0-9])",
+        r"(?i)(?<![0-9])([1-9]\d{1,3})[-_ ]?power(?![a-z])",     # 350-power, 350power
     ])
     focus_patterns: List[str] = field(default_factory=lambda: [
         r"(?<![0-9.])(\d+(?:\.\d+)?)\s*mm(?![A-Za-z])",   # 2mm, 0.5mm

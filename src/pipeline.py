@@ -334,7 +334,8 @@ def stage_evaluate_test(cfg: Config, folder: str, models: Optional[Sequence[str]
     paths = list(models) if models else [str(p) for p in list_models(cfg.paths.models)]
     res = evaluate_test_folder(folder, paths, cfg, rules)
     for name, v in res["independence"].items():
-        _say(f"{'OK   ' if v['checked'] and not v['overlap'] else 'CHECK'} {name}: {v['note']}")
+        ok = v["checked"] and not v["overlap"] and not v.get("possible_overlap")
+        _say(f"{'OK   ' if ok else 'CHECK'} {name}: {v['note']}")
     if not res["summary"].empty:
         _say(res["summary"].round(3).to_string(index=False))
     for e in res["errors"][:10]:

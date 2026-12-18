@@ -206,6 +206,19 @@ experiments (experiment@power) were used for training; **if they were, the resul
 "(check)". Look at the test set only after all choices (features, settings, models) are made, otherwise it stops being
 a test set.
 
+### One recording: what do the models say?
+
+```bash
+python main.py infer "C:\\path\\to\\recording.wav"              # every model in models\
+python main.py infer "C:\\path\\to\\recording.wav" --models models\random_forest_final.joblib
+```
+
+For each model it prints one verdict for the whole recording: for the classifiers the condition with the highest
+mean probability over the welding windows, plus how the windows voted; for the anomaly model whether the recording
+left the learned normal range. The verdict and the per-window table are saved in `reports\inference\`. A classifier
+can only answer with a condition it was trained on (normal / out_of_focus / overline); for anything else it still
+picks the closest of those.
+
 ## 9. Design the recordings so power does not decide the result
 
 Laser power changes the sound a lot. If, for example, all failed welds were made at 300 W and all good welds at 500 W,

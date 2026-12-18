@@ -278,3 +278,29 @@ def test_amplitude_factor_is_read_from_the_file_name_only():
     assert parse_path("500W_normal_(4.2).wav", LabelRules(scale_patterns=[])).amplitude_scale is None
     with pytest.raises(ValueError, match="capture group"):
         LabelRules(scale_patterns=[r"\(\d+\)"])
+
+
+@pytest.mark.parametrize("name,power,group", [
+    ("ExpID009_success_250_003ExpID009_success_250_003_15.12.2026 14_48_06_CH1_7929_BNC_1_"
+     "(0.00307217).wav", 250.0, "EXP-9@250W"),
+    ("ExpID009_arm-left_350-power_test_001ExpID009_arm-left_350-power_test_001_16.12.2026 "
+     "09_33_31_CH1_7929_BNC_1_(0.661014).wav", 350.0, "EXP-9@350W"),
+    ("EXP-400_fail_300_006.wav", 300.0, "EXP-400@300W"),
+    ("ExpID000_test_001_15.12.2026 13_22_25_CH1_7929_BNC_1_(0.000697647).wav", None, "EXP-0"),
+])
+def test_power_from_test_folder_names(name, power, group):
+    p = parse_path(name, GROUP_RULES)
+    assert p.power_w == power and p.group_id == group
+
+
+def test_power_in_folder_and_name_must_agree():
+    ok = parse_path("500W/successful/EXP-201_successful_500_030.wav", GROUP_RULES)
+    assert ok.power_w == 500.0 and not ok.problems
+    bad = parse_path("400W/successful/EXP-201_successful_500_030.wav", GROUP_RULES)
+    assert bad.power_w is None and any("conflicting power" in x for x in bad.problems)
+
+
+def test_file_numbers_after_the_condition_word_are_not_read_as_power():
+    for name in ("300 W success 03.wav", "300W_success_007.wav", "300W/fail/over line/EXP-401_fail_015.wav"):
+        p = parse_path(name, GROUP_RULES)
+        assert p.power_w == 300.0 and not any("power" in x for x in p.problems), (name, p.problems)

@@ -44,6 +44,7 @@ from .evaluation import (
     df_to_markdown,
     save_json,
 )
+from .independence import independence_report
 from .inference import analyse_recording, load_bundle
 from .labelling import LabelRules, draft_metadata
 from .training_common import resolve_single_label
@@ -58,26 +59,6 @@ def _usable(w: pd.DataFrame) -> pd.DataFrame:
     return w[m]
 
 
-def independence_report(test_groups: Sequence[str], bundles: Sequence[Dict[str, Any]]
-                        ) -> Dict[str, Any]:
-    """Overlap of test groups with each model's training (and calibration) groups."""
-    out: Dict[str, Any] = {}
-    tg = set(map(str, test_groups))
-    for b in bundles:
-        train = b.get("train_groups")
-        if train is None:
-            out[b["name"]] = {"checked": False, "overlap": [],
-                              "note": "model stores no training groups (trained with an older "
-                                      "version); independence cannot be checked"}
-            continue
-        known = set(map(str, train)) | set(map(str, b.get("calibration_groups") or []))
-        ov = sorted(tg & known)
-        out[b["name"]] = {"checked": True, "overlap": ov,
-                          "note": (f"{len(ov)} test group(s) were also used for training: {ov}"
-                                   if ov else "no overlap with the training groups")}
-    return out
-
-
 def _classifier_metrics(w: pd.DataFrame, name: str, classes: List[str]) -> Dict[str, Any]:
     d = _usable(w)
     d = d[d["y_true"].notna() & d[f"{name}_pred"].notna()]     # model skipped for some files
@@ -88,6 +69,7 @@ def _classifier_metrics(w: pd.DataFrame, name: str, classes: List[str]) -> Dict[
     if d.empty:
         res["note"] = "no test windows with a label this model knows"
         return res
+    res["classes_in_test"] = sorted(d["y_true"].unique())
     proba = d[[f"{name}_proba_{c}" for c in classes]].to_numpy(dtype=float)
     res["window_level"] = classification_metrics(d["y_true"], d[f"{name}_pred"], classes, proba)
     rec = aggregate_by_experiment(d, proba, classes, "y_true")
@@ -120,6 +102,7 @@ def _anomaly_metrics(w: pd.DataFrame) -> Dict[str, Any]:
     if d.empty:
         res["note"] = "no labelled test windows"
         return res
+    res["classes_in_test"] = sorted(d["y_true"].unique())
     true_def = (d["y_true"] != NORMAL_LABEL).to_numpy()
     res["not_normal_window"] = binary_defect_metrics(
         true_def, d["anomaly_event"].to_numpy(dtype=bool), d["anomaly_score"].to_numpy())
@@ -141,8 +124,10 @@ def _anomaly_metrics(w: pd.DataFrame) -> Dict[str, Any]:
 
 
 def _summary_rows(name: str, res: Dict[str, Any], indep: Dict[str, Any]) -> List[Dict[str, Any]]:
-    base = {"model": name, "independent": (not indep.get("overlap")) if indep.get("checked")
-            else None}
+    clean = not indep.get("overlap") and not indep.get("possible_overlap")
+    base = {"model": name, "independent": clean if indep.get("checked") else None}
+    present = res.get("classes_in_test", [])
+    base["classes_in_test"] = ",".join(present)
     rows = []
     for level in ("window_level", "recording_level"):
         m = res.get(level)
@@ -236,9 +221,17 @@ def evaluate_test_folder(folder: Union[str, Path], models: Sequence[Union[str, P
               f"{payload['n_analysed']} analysed, {len(errors)} problem(s).", "",
               "## Independence from the training data", ""]
     for name, v in indep.items():
-        flag = "" if (v["checked"] and not v["overlap"]) else " **(check)**"
+        ok = v["checked"] and not v["overlap"] and not v.get("possible_overlap")
+        flag = "" if ok else " **(check)**"
         lines.append(f"- {name}: {v['note']}{flag}")
-    lines += ["", "## Summary", "", df_to_markdown(summary), ""]
+    lines += ["", "## Summary", ""]
+    present = sorted({c for m in metrics.values() for c in m.get("classes_in_test", [])})
+    if len(present) < 2:
+        lines += [f"> **Only {present or 'no'} labelled windows in the test set.** Accuracy here only "
+                  "says how often that one class was recognised (for 'normal': no false alarm); "
+                  "it says nothing about detecting failures. f1_macro is averaged over all model "
+                  "classes and is therefore low by construction.", ""]
+    lines += [df_to_markdown(summary), ""]
     for name, res in metrics.items():
         if res.get("per_power"):
             lines += [f"### {name}: per laser power", "",

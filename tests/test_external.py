@@ -4,7 +4,7 @@ import joblib
 import pandas as pd
 import pytest
 
-from src.external_test import evaluate_test_folder, independence_report
+from src.external_test import evaluate_test_folder
 from src.final_training import final_training_table, train_final
 from src.labelling import LabelRules
 from src.synthetic_data import SyntheticSpec, generate_synthetic_dataset
@@ -16,16 +16,6 @@ pytestmark = pytest.mark.slow
 # synthetic file names are SYNTH_N001 / SYNTH_P001 / SYNTH_I001: the single letter is the class
 RULES = LabelRules(keywords={"normal": ["n"], "porosity": ["p"], "incomplete_penetration": ["i"]},
                    group_patterns=[])
-
-
-def test_independence_report():
-    b_ok = {"name": "m1", "train_groups": ["G1", "G2"]}
-    b_cal = {"name": "m2", "train_groups": ["G1"], "calibration_groups": ["G3"]}
-    b_old = {"name": "m3"}
-    rep = independence_report(["G3", "G4"], [b_ok, b_cal, b_old])
-    assert rep["m1"]["checked"] and rep["m1"]["overlap"] == []
-    assert rep["m2"]["overlap"] == ["G3"]                            # calibration counts too
-    assert rep["m3"]["checked"] is False and "cannot be checked" in rep["m3"]["note"]
 
 
 def test_final_training_uses_every_group(features, synth_project):
