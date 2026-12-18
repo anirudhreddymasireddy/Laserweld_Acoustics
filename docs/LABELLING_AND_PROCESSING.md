@@ -18,14 +18,27 @@ drifted"), but it is not the same as detecting a physically defective weld. If t
 that result to the metadata (`notes`, or use `label_source`); if some "failed" welds turned out fine, or some "good" welds
 turned out bad, the labels need correcting before training.
 
-## 2. Get the WAV files out of the Apollo / SINUS software
+## 2. First, find out what you have (read-only)
+
+Run this on the computer that holds the data. It needs only Python, no `pip install`, and changes nothing:
+
+```bash
+python -m src.inventory "C:\\path\\to\\data"        # Windows
+python -m src.inventory /path/to/data               # macOS / Linux
+python -m src.inventory /path/to/data --peek        # also show the first lines of small text files
+```
+
+It prints and saves `inventory_report.txt`: file types and counts, folder layout, example names and, for WAV files,
+sampling rate, channels, bit depth and duration. Read it before sharing, since it contains file names.
+
+## 3. Get the WAV files out of the Apollo / SINUS software
 
 The code reads WAV files (also FLAC, AIFF, OGG). It cannot read the Apollo native format, and no Apollo interface is
 assumed. Export every recording to **WAV** from the Apollo software first (see
 [IMPORTING_APOLLO_RECORDINGS.md](IMPORTING_APOLLO_RECORDINGS.md) for what to check: sampling rate, scaling, no automatic
 normalisation, the microphone channel). If the software cannot export WAV, tell me what formats it offers.
 
-## 3. Organise the files so the condition can be read from the names
+## 4. Organise the files so the condition can be read from the names
 
 Either put the condition and power in the file name, or in folders (or both):
 
@@ -40,7 +53,7 @@ Recognised by default: power as `500W`, `500 w` or `P500`; condition words `norm
 `2mm` (read as a magnitude, never a sign). Keywords match whole words only (`ok` does not match `book`). Your naming
 will differ: copy `configs/label_rules.yaml`, add your own words, and pass `--rules`.
 
-## 4. Draft the metadata, then check it
+## 5. Draft the metadata, then check it
 
 ```bash
 python main.py label-draft                  # or: --rules configs/label_rules.yaml
@@ -61,7 +74,7 @@ cp data/metadata_draft.csv data/metadata.csv      # after checking and editing
 
 Fields the names cannot give (weld speed, material, gas, weld start/end, background interval) can be added by hand.
 
-## 5. Process
+## 6. Process
 
 ```bash
 python main.py inspect            # metadata consistency, sampling rate, clipping, DC offset ...
@@ -74,7 +87,7 @@ python main.py explain
 python main.py compare
 ```
 
-## 6. Design the recordings so power does not decide the result
+## 7. Design the recordings so power does not decide the result
 
 Laser power changes the sound a lot. If, for example, all failed welds were made at 300 W and all good welds at 500 W,
 a model could "detect failure" just by hearing the power. `assess` therefore prints a table of **welds per class and
@@ -89,7 +102,7 @@ laser power** and warns (`CONFOUNDING`) when two classes share no power. The aim
 with several independent welds in each cell (not one long recording cut into pieces; windows of one weld are not
 independent). Splits are by whole weld, so the held-out test welds are unseen runs; they are not yet unseen **powers**.
 
-## 7. What each model answers here
+## 8. What each model answers here
 
 * **Isolation Forest** (trained on `normal` welds only): "does this sound unlike the normal welds I learned?" It can
   flag out-of-focus and overline welds without being told what they are. Normal welds at all the powers you will use

@@ -163,6 +163,7 @@ without changing the data schema.
 | `evaluation.py` | metrics, FPR/FNR, ROC/PR AUC, weld-level aggregation, detection latency, reports | predictions -> JSON/Markdown | |
 | `explainability.py` | importance plots, permutation importance, SHAP | model bundle -> CSV/PNG | `python main.py explain` |
 | `inference.py` | batch analysis of a new file; streaming scaffold | file -> `InferenceResult` | `python -m src.inference rec.wav` |
+| `inventory.py` | read-only inventory of a recordings folder (file types, names, WAV headers); standard library only | folder -> `inventory_report.txt` | `python -m src.inventory /path/to/data` |
 | `labelling.py` | draft metadata (labels, laser power, focus) from file/folder names, with a review list | folder -> `metadata_draft.csv`, `label_review.csv` | `python main.py label-draft` |
 | `synthetic_data.py` | clearly labelled synthetic recordings | -> `synthetic_demo/` | `python -m src.synthetic_data` |
 | `pipeline.py`, `cli_utils.py` | stage functions, shared CLI options | | |
