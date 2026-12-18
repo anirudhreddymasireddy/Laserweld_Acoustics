@@ -39,6 +39,7 @@ from scipy import signal as sps
 from .config import Config, default_config
 from .data_loader import (
     AudioLoadError,
+    amplitude_scale_for_row,
     AudioRecording,
     channel_for_row,
     inspect_recording,
@@ -83,7 +84,8 @@ def clean_recording(rec: AudioRecording, row: Optional[Dict[str, Any]],
         resampled_from, fs = fs, float(target)
     wi = resolve_weld_interval(x, fs, row, cfg.segmentation)
     result: NoiseReductionResult = reduce_noise(
-        x, fs, cfg.noise, row=row, signal_interval_s=(wi.start_s, wi.end_s))
+        x, fs, cfg.noise, row=row, signal_interval_s=(wi.start_s, wi.end_s),
+        ic=cfg.interference)
     return {"original": x, "cleaned": result.samples, "sample_rate": fs,
             "result": result, "resampled_from": resampled_from, "weld_interval": wi}
 
@@ -120,10 +122,20 @@ def process_dataset(meta: pd.DataFrame, cfg: Optional[Config] = None,
             rows.append(entry)
             logger.warning("%s unusable: %s", eid, entry["issues"])
             continue
-        if out_path.exists() and not overwrite:
-            entry.update(status="kept_existing", sample_rate_hz=_stored_rate(out_path))
+        try:
+            scale = amplitude_scale_for_row(r, cfg)
+        except ValueError as exc:
+            entry.update(status="error", issues=f"{entry['issues']} | {exc}".strip(" |"))
             rows.append(entry)
             continue
+        if out_path.exists() and not overwrite:
+            if _stored_scale(out_path) == scale:
+                entry.update(status="kept_existing", sample_rate_hz=_stored_rate(out_path))
+                rows.append(entry)
+                continue
+            logger.info("%s: amplitude scaling changed since cleaning; re-cleaning", eid)
+        if scale is not None:
+            rec = rec.with_samples(rec.samples * scale)
         try:
             out = clean_recording(rec, rowd, cfg)
         except Exception as exc:    # report and continue with other files
@@ -137,13 +149,20 @@ def process_dataset(meta: pd.DataFrame, cfg: Optional[Config] = None,
         side.update({"experiment_id": eid, "raw_file": str(r["filename"]),
                      "raw_sample_rate_hz": rec.sample_rate,
                      "resampled_from_hz": out["resampled_from"],
+                     "amplitude_scale_applied": scale,
                      "is_synthetic": bool(r.get("is_synthetic", False))})
         out_path.with_suffix(".processing.json").write_text(
             json.dumps(side, indent=2, default=str))
         entry.update(status="ok", sample_rate_hz=out["sample_rate"],
                      raw_sample_rate_hz=rec.sample_rate,
+                     amplitude_scale_applied=scale,
                      processing=res.method_summary,
                      noise_reference=res.noise_reference_source,
+                     noise_stretches=len(res.noise_intervals_s),
+                     machine_noise_change_db=res.reference_difference_db,
+                     voices_flagged=len(res.interference_intervals_s),
+                     voices_flagged_s=round(sum(b - a for a, b, _ in
+                                                res.interference_intervals_s), 3),
                      snr_db_before=res.snr_db_before, snr_db_after=res.snr_db_after,
                      description=res.description().replace("\n", " || "))
         rows.append(entry)
@@ -157,6 +176,17 @@ def process_dataset(meta: pd.DataFrame, cfg: Optional[Config] = None,
     log = pd.DataFrame(rows)
     log.to_csv(cfg.paths.processed / "preprocessing_log.csv", index=False)
     return log
+
+
+def _stored_scale(path: Path) -> Optional[float]:
+    """Amplitude factor recorded when the cleaned file was written (``None`` if none, or if the
+    log is missing, which is treated like "no scaling")."""
+    side = path.with_suffix(".processing.json")
+    try:
+        v = json.loads(side.read_text()).get("amplitude_scale_applied")
+    except (OSError, json.JSONDecodeError):
+        return None
+    return None if v is None else float(v)
 
 
 def _stored_rate(path: Path) -> float:

@@ -192,3 +192,54 @@ def test_alert_requires_consecutive_flags(models):
     assert [r["flag"] for r in res] == [False, True, False, True, True, True]
     assert [r["alert"] for r in res] == [False, False, False, False, True, True]
     assert res[3]["threshold"] == 0.5 and res[3]["anomaly_score"] == pytest.approx(0.9)
+
+
+def test_model_verdicts_for_a_whole_recording(models):
+    paths = [models.paths.models / "decision_tree.joblib",
+             models.paths.models / "isolation_forest.joblib"]
+    res = analyse_recording(raw_file(models, "SYNTH_N001"), paths, models)
+    v = {x["model"]: x for x in res.model_verdicts()}
+    dt, iso = v["decision_tree"], v["isolation_forest"]
+    assert dt["kind"] == "classifier" and dt["verdict"] in dt["mean_probabilities"]
+    assert sum(dt["mean_probabilities"].values()) == pytest.approx(1.0, abs=1e-6)
+    assert sum(dt["window_votes"].values()) == pytest.approx(1.0, abs=1e-6)
+    assert dt["mean_probability"] == max(dt["mean_probabilities"].values())
+    assert iso["kind"] == "anomaly" and iso["verdict"] in (
+        "acoustically unusual (unconfirmed)", "within the learned normal range")
+    assert 0 <= iso["flagged_windows"] <= iso["n_windows"]
+    text = "\n".join(res.summary_lines())
+    assert "Model verdicts" in text and "decision_tree:" in text and "isolation_forest:" in text
+
+
+def test_cli_infer_prints_and_saves_the_verdict(models, capsys):
+    import json
+    import main as cli
+    rc = cli.main(["infer", str(raw_file(models, "SYNTH_P001")), "--root", str(models.paths.root),
+                   "--models", str(models.paths.models / "decision_tree.joblib")])
+    out = capsys.readouterr().out
+    assert rc == 0 and "Model verdicts" in out
+    saved = json.loads((models.paths.reports / "inference" / "SYNTH_P001_verdict.json").read_text())
+    assert saved["verdicts"][0]["model"] == "decision_tree"
+    assert (models.paths.reports / "inference" / "SYNTH_P001_windows.csv").exists()
+
+
+def test_cli_infer_with_the_true_label(models, capsys):
+    import json
+    import main as cli
+    rc = cli.main(["infer", str(raw_file(models, "SYNTH_P002")), "--root", str(models.paths.root),
+                   "--true-label", "porosity",
+                   "--models", str(models.paths.models / "decision_tree.joblib"),
+                   str(models.paths.models / "isolation_forest.joblib")])
+    out = capsys.readouterr().out
+    assert rc == 0 and "True condition: porosity" in out
+    assert ("RIGHT" in out or "WRONG" in out) and "cannot show which model is better" in out
+    saved = json.loads((models.paths.reports / "inference" / "SYNTH_P002_verdict.json").read_text())
+    assert saved["true_label"] == "porosity" and len(saved["comparison"]) == 2
+
+
+def test_cli_infer_rejects_an_unknown_true_label(models, capsys):
+    import main as cli
+    rc = cli.main(["infer", str(raw_file(models, "SYNTH_P002")), "--root", str(models.paths.root),
+                   "--true-label", "porosty",
+                   "--models", str(models.paths.models / "decision_tree.joblib")])
+    assert rc == 1 and "unknown label" in capsys.readouterr().err

@@ -40,8 +40,10 @@ NORMAL_LABEL = "normal"
 UNLABELLED = "unlabelled"
 
 DEFAULT_LABELS: List[str] = [
-    "normal",               # Normal weld (inspection-confirmed)
+    "normal",               # Normal / successful weld
     "process_anomaly",      # Recorded process deviation, NOT a confirmed defect
+    "out_of_focus",         # Deliberately set focus offset (process condition)
+    "overline",             # Deliberately set "overline" condition (process condition)
     "porosity",
     "lack_of_fusion",
     "incomplete_penetration",
@@ -50,6 +52,11 @@ DEFAULT_LABELS: List[str] = [
     "burn_through",
     "other_defect",         # Other inspection-confirmed defect
 ]
+
+# Labels defined by the process condition that was deliberately set and recorded in the
+# experiment log, NOT by post-weld inspection. A model trained on them learns to recognise
+# the condition; it does not by itself tell whether the weld is physically defective.
+PROCESS_CONDITION_LABELS: List[str] = ["process_anomaly", "out_of_focus", "overline"]
 
 # Labels that denote an inspection-confirmed defect (vs. normal / process note).
 CONFIRMED_DEFECT_LABELS: List[str] = [
@@ -71,7 +78,9 @@ class HardwareConfig:
     # Nominal setting; the REAL value per weld must be stored in metadata.csv.
     nominal_laser_power_w: float = 500.0
     daq: str = "SINUS Apollo Box"
-    apollo_max_sample_rate_hz: float = 45_000.0
+    # Highest sampling rate the acquisition hardware supports. The first real recordings use
+    # 51 200 Hz, so no limit is assumed; set it once the hardware maximum is confirmed.
+    apollo_max_sample_rate_hz: Optional[float] = None
     # UNVERIFIED: microphone datasheet bandwidth (~100 kHz was quoted). The
     # usable bandwidth is limited by the DAQ sample rate, not the microphone.
     microphone_bandwidth_hz: Optional[float] = None
@@ -110,6 +119,10 @@ class LoadConfig:
     flat_top_run_length: int = 3           # consecutive samples at the peak
     dc_offset_warn_fraction: float = 0.01  # |mean| / full scale
     silent_rms_threshold: float = 1e-6     # RMS below this -> "silent"
+    # "none": use the WAV values as stored. "from_metadata": multiply every recording by its
+    # ``amplitude_scale`` (metadata column) before cleaning, to undo a per-file normalisation
+    # at export. Only switch this on once the meaning of the factor is confirmed.
+    amplitude_scale: str = "none"
 
 
 @dataclass
@@ -155,6 +168,12 @@ class NoiseConfig:
     # Noise reference
     noise_reference_min_s: float = 0.3
     noise_reference_margin_s: float = 0.05  # safety gap before weld onset
+    # Also use the quiet stretch AFTER the weld as noise reference (machine noise is then
+    # estimated from before and after the weld and applied to the whole recording).
+    use_trailing_reference: bool = True
+    # Warn when the machine noise before and after the weld differs by more than this
+    # (median absolute difference of the two power spectra, dB): the profile is an average.
+    reference_difference_warn_db: float = 6.0
     auto_noise_reference: bool = True
     auto_noise_frame_s: float = 0.05
     auto_noise_rms_ratio: float = 2.0       # leading frames <= ratio * floor
@@ -179,6 +198,35 @@ class NoiseConfig:
     report_retention_bands_hz: List[float] = field(
         default_factory=lambda: [0, 500, 1000, 2000, 4000, 8000, 12000, 16000, 22500]
     )
+
+
+@dataclass
+class InterferenceConfig:
+    """Detection of voices and other events that are not the weld (see interference.py).
+    Flagged stretches are excluded from noise references, training, evaluation and alarms;
+    the audio itself is not altered."""
+
+    enabled: bool = True
+    detect_speech: bool = True
+    # 64 ms: with 32 ms frames the narrow analysis band leaves noise so autocorrelated that
+    # voices no longer stand out (seen on the first laptop run). Chosen with a pure-Python replica
+    # of the detector: 7 test scenarios x 10 seeds, no misses, no false events.
+    frame_s: float = 0.064
+    # Analysis band: voice fundamentals and their lowest harmonics. Kept low on purpose: a steady
+    # tone inside the band (e.g. at 1200 Hz) is periodic at every lag and would make welding
+    # frames look as periodic as speech, hiding voices.
+    f_low_hz: float = 70.0
+    f_high_hz: float = 600.0
+    pitch_min_hz: float = 75.0
+    pitch_max_hz: float = 400.0
+    min_periodicity: float = 0.5         # normalised autocorrelation peak (1.0 = perfectly periodic)
+    z_periodicity: float = 4.0           # robust z-score against this recording's own frames
+    z_energy: float = 1.0
+    min_event_s: float = 0.15            # shorter blips are dropped
+    bridge_gap_s: float = 0.25           # gaps between syllables are bridged
+    margin_s: float = 0.1                # widen each event on both sides
+    window_overlap_fraction: float = 0.1  # a window is excluded if this much of it is flagged
+    exclude_flagged_windows: bool = True
 
 
 @dataclass
@@ -257,6 +305,9 @@ class SplitConfig:
     min_windows_per_class: int = 30
     min_classes: int = 2
     min_normal_experiments_for_anomaly: int = 6
+    # Final models (train on everything, evaluate on a SEPARATE test set) need fewer groups,
+    # because no groups are held out internally; below 2 the model knows one run series only.
+    min_groups_final: int = 2
     cv_folds: int = 3
     # Refuse to train on a mix of synthetic and real recordings.
     allow_mixed_synthetic: bool = False
@@ -439,6 +490,7 @@ class Config:
     load: LoadConfig = field(default_factory=LoadConfig)
     preprocess: PreprocessConfig = field(default_factory=PreprocessConfig)
     noise: NoiseConfig = field(default_factory=NoiseConfig)
+    interference: InterferenceConfig = field(default_factory=InterferenceConfig)
     segmentation: SegmentationConfig = field(default_factory=SegmentationConfig)
     features: FeatureConfig = field(default_factory=FeatureConfig)
     spectrogram: SpectrogramConfig = field(default_factory=SpectrogramConfig)
@@ -513,6 +565,8 @@ class Config:
             "none", "spectral_gate", "spectral_subtraction", "wiener", "noisereduce"
         }:
             raise ValueError(f"Unknown noise.method: {self.noise.method!r}")
+        if self.load.amplitude_scale not in {"none", "from_metadata"}:
+            raise ValueError("load.amplitude_scale must be 'none' or 'from_metadata'")
         if self.features.source not in {"cleaned", "raw"}:
             raise ValueError("features.source must be 'cleaned' or 'raw'")
         if self.spectrogram.representation not in {"stft", "mel"}:

@@ -1,0 +1,39 @@
+# Rules for `python main.py label-draft --rules configs/label_rules.yaml`
+# They read the process condition and laser power from file and folder names.
+# The result is only a DRAFT: check it against your experiment log.
+#
+# Matching: names are split into words. A keyword matches a whole word (or 2-3 adjacent
+# words joined), ignoring case and separators: "out_of_focus", "Out-Of-Focus" and
+# "OutOfFocus" all match "outoffocus". "ok" does NOT match "book".
+
+keywords:
+  normal: [normal, good, ok, success, successful]
+  out_of_focus: [defocus, defocused, outoffocus, unfocused]
+  overline: [overline]          # add your own spellings; ask if unsure what to call it
+
+# One capture group each. Examples these read: 500W, 400 w, P300  /  2mm, 0.5mm
+power_patterns:
+  - '(?<![0-9.])(\d{2,4})\s*[wW](?![A-Za-z])'
+  - '(?<![A-Za-z0-9])[pP](\d{2,4})(?![0-9A-Za-z])'
+  - '(?i)(?:success(?:ful)?|fail(?:ed|ure)?)[-_ ]([1-9]\d{1,3})(?![0-9])'   # success_250_003
+  - '(?i)(?<![0-9])([1-9]\d{1,3})[-_ ]?power(?![a-z])'                     # 350-power
+focus_patterns:
+  - '(?<![0-9.])(\d+(?:\.\d+)?)\s*mm(?![A-Za-z])'   # magnitude only: the sign is not read
+
+# Words that mean "this weld failed" without naming the type. They are NOT labels: a path
+# with one of them but no failure type, or one that also says "successful", goes to the review list.
+failure_markers: [fail, failed, failure]
+
+# Experiment id (one capture group). All recordings of one experiment form ONE group that is
+# never split between training and test data. Examples read: EXP-201, ExpID009, exp_7, EXP 12
+# (ExpID009 and EXP-9 are the same id).
+group_patterns:
+  - '(?i)(EXP(?:ID)?[-_ ]?\d+)'
+
+# The same experiment number is reused at several laser powers, and each power is a separate
+# run series, so the group is "EXP-201@500W". Set false if one experiment number really is
+# one physical experiment across all powers.
+group_include_power: true
+
+power_range_w: [50, 6000]       # values outside are ignored and listed for review
+focus_range_mm: [0, 50]

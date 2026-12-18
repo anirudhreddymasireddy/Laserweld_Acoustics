@@ -19,7 +19,8 @@ Inputs / outputs
 Metadata schema (``data/metadata.csv``)
 ---------------------------------------
 Required: ``experiment_id``, ``filename``
-Optional: ``labels`` (``;``-separated, empty => unlabelled), ``label_source``,
+Optional: ``group_id`` (independent unit for splits, e.g. one experiment with many
+recordings; blank => the recording itself), ``labels`` (``;``-separated, empty => unlabelled), ``label_source``,
 ``laser_power_w``, ``weld_speed_mm_s``, ``material``, ``shield_gas``,
 ``focus_position_mm``, ``sample_rate_hz`` (informational, cross-checked),
 ``channel``, ``weld_start_s``, ``weld_end_s``, ``noise_ref_start_s``,
@@ -43,6 +44,7 @@ import numpy as np
 import pandas as pd
 import soundfile as sf
 
+from .interference import parse_intervals
 from .config import (
     LABEL_SEPARATOR,
     UNLABELLED,
@@ -57,15 +59,16 @@ AUDIO_EXTENSIONS = {".wav", ".flac", ".aif", ".aiff", ".ogg"}
 
 REQUIRED_METADATA_COLUMNS = ["experiment_id", "filename"]
 OPTIONAL_METADATA_COLUMNS = [
-    "labels", "label_source", "laser_power_w", "weld_speed_mm_s", "material",
+    "group_id", "labels", "label_source", "laser_power_w", "weld_speed_mm_s", "material",
     "shield_gas", "focus_position_mm", "sample_rate_hz", "channel",
     "weld_start_s", "weld_end_s", "noise_ref_start_s", "noise_ref_end_s",
-    "defect_onset_s", "defect_end_s", "is_synthetic", "notes",
+    "defect_onset_s", "defect_end_s", "exclude_intervals_s", "amplitude_scale",
+    "is_synthetic", "notes",
 ]
 NUMERIC_METADATA_COLUMNS = [
     "laser_power_w", "weld_speed_mm_s", "focus_position_mm", "sample_rate_hz",
     "weld_start_s", "weld_end_s", "noise_ref_start_s", "noise_ref_end_s",
-    "defect_onset_s", "defect_end_s",
+    "defect_onset_s", "defect_end_s", "amplitude_scale",
 ]
 
 
@@ -239,6 +242,9 @@ def inspect_recording(rec: AudioRecording,
         issues.append(f"clipping: {clip_frac:.4%} of samples at full scale")
     if flat_frac > lc.clip_fraction_warn:
         issues.append(f"possible clipping: {flat_frac:.4%} samples in flat-top runs")
+    if abs(peak - 1.0) < 1e-6 and lc.amplitude_scale == "none":
+        issues.append("peak is exactly 1.0: the file is probably peak-normalised, so absolute "
+                      "level is lost unless a scale factor is applied (load.amplitude_scale)")
     if dc_fraction > lc.dc_offset_warn_fraction and peak > 0:
         issues.append(f"DC offset {mean:.3g} ({dc_fraction:.1%} of peak)")
     exp = expected_sample_rate_hz or lc.expected_sample_rate_hz
@@ -361,10 +367,15 @@ def load_metadata(path: Union[str, Path]) -> pd.DataFrame:
     for col in NUMERIC_METADATA_COLUMNS:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df["experiment_id"] = df["experiment_id"].astype(str).str.strip()
+    # group_id = the independent unit used for train/test splits (e.g. one experiment with
+    # many recordings). Blank means "this recording is its own group".
+    df["group_id"] = df["group_id"].fillna("").astype(str).str.strip()
+    df["group_id"] = df["group_id"].where(df["group_id"] != "", df["experiment_id"])
     df["labels"] = df["labels"].fillna("").astype(str)
     df["is_synthetic"] = (df["is_synthetic"].astype(str).str.strip().str.lower()
                           .isin({"1", "true", "yes", "y", "t"}))
-    for col in ("label_source", "material", "shield_gas", "notes", "channel"):
+    for col in ("label_source", "material", "shield_gas", "notes", "channel",
+                "exclude_intervals_s"):
         df[col] = df[col].fillna("").astype(str)
     return df
 
@@ -394,6 +405,13 @@ def validate_metadata(meta: pd.DataFrame,
     dup = meta["experiment_id"][meta["experiment_id"].duplicated()].unique()
     for eid in dup:
         issues.append(MetadataIssue("error", eid, "duplicate experiment_id"))
+
+    if "group_id" in meta:
+        mixed = meta.groupby("group_id")["labels"].nunique()
+        for gid in mixed.index[mixed > 1]:
+            issues.append(MetadataIssue(
+                "warning", str(gid), "recordings of this group_id carry different labels; "
+                "a group is split as one unit, so check the labels or the group_id"))
 
     for _, row in meta.iterrows():
         eid = str(row["experiment_id"])
@@ -425,6 +443,16 @@ def validate_metadata(meta: pd.DataFrame,
         ds, de = row.get("defect_onset_s"), row.get("defect_end_s")
         if pd.notna(ds) and pd.notna(de) and de < ds:
             issues.append(MetadataIssue("error", eid, "defect_end_s < defect_onset_s"))
+        excl: List[Any] = []
+        try:
+            excl = parse_intervals(row.get("exclude_intervals_s"))
+        except ValueError as exc:
+            issues.append(MetadataIssue("error", eid, f"exclude_intervals_s: {exc}"))
+        if cfg.load.amplitude_scale == "from_metadata":
+            try:
+                amplitude_scale_for_row(row, cfg)
+            except ValueError as exc:
+                issues.append(MetadataIssue("error", eid, str(exc)))
         if pd.notna(ds) and not any(lab in cfg.labels and lab != "normal" for lab in labels):
             issues.append(MetadataIssue(
                 "warning", eid, "defect_onset_s given but no defect label"))
@@ -446,6 +474,11 @@ def validate_metadata(meta: pd.DataFrame,
                     f"metadata sample_rate_hz={declared:g} but file says "
                     f"{info.samplerate} Hz (the FILE value is used)"))
             dur = info.frames / info.samplerate if info.samplerate else 0.0
+            for _a, _b in excl:
+                if _b > dur + 1e-6:
+                    issues.append(MetadataIssue(
+                        "error", eid, f"exclude_intervals_s ends at {_b:g}s, beyond file "
+                        f"duration {dur:.3f}s"))
             for col in ("weld_end_s", "noise_ref_end_s", "defect_onset_s"):
                 v = row.get(col)
                 if pd.notna(v) and v > dur + 1e-6:
@@ -458,6 +491,26 @@ def raise_on_errors(issues: Sequence[MetadataIssue]) -> None:
     errs = [i for i in issues if i.level == "error"]
     if errs:
         raise ValueError("metadata has errors:\n" + "\n".join(str(i) for i in errs))
+
+
+def amplitude_scale_for_row(row: Union[pd.Series, Dict[str, Any]], cfg: Config
+                            ) -> Optional[float]:
+    """Factor to multiply the stored WAV values by, or ``None`` when no scaling is configured.
+
+    Raises ``ValueError`` when ``load.amplitude_scale == "from_metadata"`` and the row has no
+    positive, finite ``amplitude_scale``.
+    """
+    if cfg.load.amplitude_scale != "from_metadata":
+        return None
+    v = row.get("amplitude_scale") if hasattr(row, "get") else None
+    try:
+        f = float(v)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        f = float("nan")
+    if not (math.isfinite(f) and f > 0):
+        raise ValueError(f"amplitude_scale is required (load.amplitude_scale='from_metadata') "
+                         f"but is {v!r}")
+    return f
 
 
 def recording_path(row: Union[pd.Series, Dict[str, Any]], cfg: Config,

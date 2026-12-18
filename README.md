@@ -3,7 +3,7 @@
 Acoustic monitoring of laser welding with machine learning.
 
 A modular Python research platform for analysing microphone recordings of laser welding
-(TRUMPF TruLaser Station 5005, ~500 W, SINUS Apollo Box, up to 45 kS/s): inspection, noise handling,
+(TRUMPF TruLaser Station 5005, 250-500 W, SINUS Apollo Box; the first recordings are 51.2 kS/s): inspection, noise handling,
 windowing, feature extraction, anomaly detection, classification, evaluation, explainability, a Streamlit dashboard
 and a clean path towards later real-time use.
 
@@ -15,8 +15,8 @@ and a clean path towards later real-time use.
 
 | | |
 |---|---|
-| Code | ~7,300 lines in `src/`, `main.py`, `dashboard/`; ~2,400 lines of tests (~200 test functions). |
-| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed. |
+| Code | ~7,800 lines in `src/`, `main.py`, `dashboard/`; ~2,700 lines of tests (~225 test functions). |
+| Checked | Syntax, `ruff` (undefined names, bugs) and `pyright` (cross-module call signatures and attributes) pass. `src/config.py` was executed, and the 130 standard-library-only tests (`test_labelling_parse.py`, `test_inventory.py`, `test_interference_intervals.py`) were run and pass. Everything that needs numpy, pandas, scikit-learn or PyTorch is untested. |
 | **Not yet executed** | The development sandbox had **no network access**, so NumPy, SciPy, librosa, scikit-learn, PyTorch etc. could not be installed. **The test suite and all numerical code have never been run.** Expect some first-run failures (tolerances, library-version differences). |
 | First step for you | `pip install -r requirements.txt && pytest -x -q` and send me the failures; see [Testing](#testing). |
 | No results included | There are no example plots or evaluation reports in this repository, because producing them requires running the code. Section [Quick start](#quick-start-synthetic-data) generates them from **synthetic** data (software test only). No result has been produced from real welds. |
@@ -39,8 +39,8 @@ and a clean path towards later real-time use.
   With few welds the weld-level numbers are very uncertain.
 * **Synthetic data are labelled as such** everywhere (files, metadata, models, reports, dashboard) and are never mixed
   with real data.
-* **Sampling rate is read from every file.** Nyquist is 22.5 kHz at 45 kS/s; features and plots never use content above
-  the *effective bandwidth* (Nyquist x anti-alias guard, default 0.9 -> 20.25 kHz). The microphone's ~100 kHz capability
+* **Sampling rate is read from every file.** The first recordings are 51 200 Hz (Nyquist 25.6 kHz); features and plots
+  never use content above the *effective bandwidth* (Nyquist x anti-alias guard, default 0.9 -> 23.04 kHz). The microphone's ~100 kHz capability
   cannot extend the band beyond what the recorded rate carries.
 
 ## Install
@@ -76,7 +76,10 @@ Look at `synthetic_demo/reports/` (`dataset_assessment.md`, `model_comparison.md
 
 ```bash
 python main.py init                  # creates folders and an empty data/metadata.csv
-# put WAV exports in data/raw/ and fill data/metadata.csv (see data/metadata_example.csv)
+# put WAV exports in data/raw/ (condition and power in file or folder names, see
+# docs/LABELLING_AND_PROCESSING.md), then draft the metadata from the names:
+python main.py label-draft           # -> data/metadata_draft.csv + data/label_review.csv (never overwrites metadata.csv)
+# check the draft against your experiment log, then: cp data/metadata_draft.csv data/metadata.csv
 python main.py inspect               # metadata consistency + quality of every recording
 python main.py clean                 # noise handling -> data/cleaned + per-file processing log
 python main.py window
@@ -92,6 +95,7 @@ streamlit run dashboard/app.py
 ```
 
 Importing recordings from the Apollo software: [docs/IMPORTING_APOLLO_RECORDINGS.md](docs/IMPORTING_APOLLO_RECORDINGS.md).
+Labelling normal / out-of-focus / overline welds at several powers: [docs/LABELLING_AND_PROCESSING.md](docs/LABELLING_AND_PROCESSING.md).
 Open hardware and experiment questions: [docs/ASSUMPTIONS_AND_OPEN_QUESTIONS.md](docs/ASSUMPTIONS_AND_OPEN_QUESTIONS.md).
 
 Settings: `--config configs/example_config.yaml` and/or `--set section.key=value` (repeatable, value parsed as YAML),
@@ -120,6 +124,9 @@ One row per welding experiment. Required: `experiment_id`, `filename`. Everythin
 
 | column | meaning |
 |---|---|
+| `amplitude_scale` | per-file factor to undo an export normalisation (read from `(x)` at the end of the file name by `label-draft`); applied only with `load.amplitude_scale=from_metadata` |
+| `exclude_intervals_s` | stretches to leave out, in seconds, e.g. `12.0-13.5;20-21` (a voice, a bump); windows overlapping them are excluded |
+| `group_id` | independent unit for train/test splits, e.g. the experiment (`EXP-201`) that produced many recordings; blank = the recording is its own group |
 | `labels` | `;`-separated inspection-confirmed labels; **empty = unlabelled** (usable for anomaly detection only) |
 | `label_source` | how the label was obtained (CT, metallography ...); a warning is issued if missing |
 | `laser_power_w`, `weld_speed_mm_s`, `material`, `shield_gas`, `focus_position_mm` | process record (the real power per weld, not the nominal 500 W) |
@@ -130,8 +137,10 @@ One row per welding experiment. Required: `experiment_id`, `filename`. Everythin
 | `defect_onset_s`, `defect_end_s` | defect timing from inspection (enables detection-latency metrics) |
 | `is_synthetic` | `True` only for generated test data |
 
-Labels (configurable): `normal, process_anomaly, porosity, lack_of_fusion, incomplete_penetration, crack, spatter,
-burn_through, other_defect`. Several defects in one weld: `porosity;crack`. They are stored as multi-label; single-label
+Labels (configurable): `normal, process_anomaly, out_of_focus, overline, porosity, lack_of_fusion,
+incomplete_penetration, crack, spatter, burn_through, other_defect`. `process_anomaly`, `out_of_focus` and `overline` are
+**process-condition** labels (from the logged experimental setting, not from inspection); the rest are meant for
+inspection-confirmed defects. Several defects in one weld: `porosity;crack`. They are stored as multi-label; single-label
 training excludes such welds by default (`split.multilabel_policy`), so multi-label classification can be added later
 without changing the data schema.
 
@@ -157,6 +166,14 @@ without changing the data schema.
 | `evaluation.py` | metrics, FPR/FNR, ROC/PR AUC, weld-level aggregation, detection latency, reports | predictions -> JSON/Markdown | |
 | `explainability.py` | importance plots, permutation importance, SHAP | model bundle -> CSV/PNG | `python main.py explain` |
 | `inference.py` | batch analysis of a new file; streaming scaffold | file -> `InferenceResult` | `python -m src.inference rec.wav` |
+| `inventory.py` | read-only inventory of a recordings folder (file types, names, WAV headers); standard library only | folder -> `inventory_report.txt` | `python -m src.inventory /path/to/data` |
+| `final_training.py` | train tree models on ALL data in `data/raw` (only with a separate test set) | features -> `models/<model>_final.joblib` | `python main.py train-final` |
+| `external_test.py` | score models on a separate labelled test folder, with a check that its experiments were not used for training | folder -> `reports/external_test/` | `python main.py evaluate-test --dir ...` |
+| `model_compare.py` | right/wrong per model for a recording with known condition; ranking with 95 % intervals; standard library only | verdicts -> table | `main.py infer --true-label`, `evaluate-test --labels` |
+| `power_model.py` | estimate the laser power from the sound (random-forest regression), evaluated leave-one-group-out | features -> `models/power_rf.joblib`, `reports/power_model_evaluation.md` | `python main.py power-model` |
+| `power_cv.py` | leave-one-power-out evaluation: train on the other laser powers, test on the held-out one | features -> `leave_one_power_out_<model>.{csv,md}` | `python main.py power-cv` |
+| `interference.py` | voice (speech-like) detection, manual exclusion intervals, window exclusion; interval helpers use only the standard library | signal -> flagged intervals | `python main.py clean` |
+| `labelling.py` | draft metadata (labels, laser power, focus) from file/folder names, with a review list | folder -> `metadata_draft.csv`, `label_review.csv` | `python main.py label-draft` |
 | `synthetic_data.py` | clearly labelled synthetic recordings | -> `synthetic_demo/` | `python -m src.synthetic_data` |
 | `pipeline.py`, `cli_utils.py` | stage functions, shared CLI options | | |
 
@@ -174,6 +191,11 @@ logged: the weld itself is never used as its noise estimate.
   band-wise energy change (processed vs original) to check that useful bands were not attenuated.
 * Reduction: spectral gate (soft, smoothed mask), spectral subtraction (over-subtraction + floor), Wiener
   (decision-directed), optional `noisereduce`. Deep-learning denoising is deliberately not included (needs paired data).
+* The noise profile uses the quiet stretch **before and after** the weld (`noise.use_trailing_reference`) and is applied to
+  the whole recording; a warning appears if the noise before and after differs by more than 6 dB.
+* **Voices** are detected anywhere in the recording (`src/interference.py`, heuristic). The audio is not altered; the
+  stretches are listed, kept out of the noise profile, and windows overlapping them are excluded from training,
+  evaluation and alarms. You can also mark stretches in `metadata.csv` (`exclude_intervals_s`, e.g. `12.0-13.5;20-21`).
 * `noise.enabled=false` disables everything. Causal filtering (`noise.zero_phase=false`) is available for real-time use.
 * Raw files are never modified; cleaned copies are in `data/cleaned/<name>.wav` with `<name>.processing.json` stating in
   plain language which technique was applied (and which were skipped, and why). `data/processed/preprocessing_log.csv`
@@ -260,5 +282,5 @@ Because the suite has not been run yet (see Status), treat first failures as exp
 * Window labels are weak; weld-level metrics rest on few welds.
 * The weld-interval detector, noise-reference finder and mains detector are heuristics.
 * Hardware properties (anti-aliasing, calibration, microphone response) are unknown; see the open-questions document.
-* CNN training holds all windows in RAM (a 0.5 s window at 45 kS/s is ~90 KB as float32).
+* CNN training holds all windows in RAM (a 0.5 s window at 51.2 kS/s is ~100 KB as float32).
 * No deep-learning denoising, transformers or pretrained audio models in this first version, by design.

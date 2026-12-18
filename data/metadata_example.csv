@@ -1,9 +1,11 @@
-experiment_id,filename,labels,label_source,laser_power_w,weld_speed_mm_s,material,shield_gas,focus_position_mm,sample_rate_hz,channel,weld_start_s,weld_end_s,noise_ref_start_s,noise_ref_end_s,defect_onset_s,defect_end_s,is_synthetic,notes
-EX001,EX001.wav,normal,"ILLUSTRATIVE: e.g. X-ray + metallographic section",500,20,"EXAMPLE steel",argon,0.0,45000,0,1.2,9.8,0.0,1.0,,,False,"example row: all values are made up"
-EX002,EX002.wav,normal,"ILLUSTRATIVE: e.g. X-ray + metallographic section",500,20,"EXAMPLE steel",argon,0.0,45000,0,1.1,9.9,0.0,0.9,,,False,"example row"
-EX003,EX003.wav,porosity,"ILLUSTRATIVE: e.g. CT scan",500,20,"EXAMPLE steel",argon,0.0,45000,0,1.2,9.8,0.0,1.0,4.1,6.3,False,"defect location from CT mapped to time: onset/end are optional"
-EX004,EX004.wav,incomplete_penetration,"ILLUSTRATIVE: e.g. cross-section",450,20,"EXAMPLE steel",argon,0.0,45000,0,1.2,9.8,0.0,1.0,,,False,"power deliberately reduced (setting recorded in laser_power_w)"
-EX005,EX005.wav,porosity;crack,"ILLUSTRATIVE: e.g. CT scan + dye penetrant",500,20,"EXAMPLE steel",argon,0.0,45000,0,1.2,9.8,0.0,1.0,,,False,"several defects in one weld: kept as a multi-label entry"
-EX006,EX006.wav,process_anomaly,"ILLUSTRATIVE: process log (not an inspection result)",500,20,"EXAMPLE steel",argon,0.0,45000,0,1.2,9.8,0.0,1.0,5.0,6.0,False,"shield-gas flow interrupted on purpose; weld not (yet) inspected"
-EX007,EX007.wav,,,500,20,"EXAMPLE steel",argon,0.0,45000,0,,,,,,,False,"unlabelled: usable for anomaly detection only"
-EX008,EX008.wav,burn_through,"ILLUSTRATIVE: visual inspection",600,20,"EXAMPLE steel",argon,0.0,45000,0,1.2,9.8,0.0,1.0,7.0,7.4,False,"example row"
+experiment_id,filename,group_id,labels,label_source,laser_power_w,weld_speed_mm_s,material,shield_gas,focus_position_mm,sample_rate_hz,channel,weld_start_s,weld_end_s,noise_ref_start_s,noise_ref_end_s,defect_onset_s,defect_end_s,exclude_intervals_s,is_synthetic,notes
+EX001,EX001.wav,EXP-A,normal,ILLUSTRATIVE: e.g. X-ray + metallographic section,500,20,EXAMPLE steel,argon,0.0,45000,0,1.2,9.8,0.0,1.0,,,,False,example row: all values are made up. EX001 and EX002 share group_id EXP-A (two recordings of one experiment); they are always split together
+EX002,EX002.wav,EXP-A,normal,ILLUSTRATIVE: e.g. X-ray + metallographic section,500,20,EXAMPLE steel,argon,0.0,45000,0,1.1,9.9,0.0,0.9,,,,False,example row
+EX003,EX003.wav,,porosity,ILLUSTRATIVE: e.g. CT scan,500,20,EXAMPLE steel,argon,0.0,45000,0,1.2,9.8,0.0,1.0,4.1,6.3,,False,defect location from CT mapped to time: onset/end are optional
+EX004,EX004.wav,,incomplete_penetration,ILLUSTRATIVE: e.g. cross-section,450,20,EXAMPLE steel,argon,0.0,45000,0,1.2,9.8,0.0,1.0,,,3.2-3.9,False,"power deliberately reduced (setting recorded in laser_power_w); someone spoke at 3.2-3.9 s, so that stretch is left out"
+EX005,EX005.wav,,porosity;crack,ILLUSTRATIVE: e.g. CT scan + dye penetrant,500,20,EXAMPLE steel,argon,0.0,45000,0,1.2,9.8,0.0,1.0,,,,False,several defects in one weld: kept as a multi-label entry
+EX006,EX006.wav,,process_anomaly,ILLUSTRATIVE: process log (not an inspection result),500,20,EXAMPLE steel,argon,0.0,45000,0,1.2,9.8,0.0,1.0,5.0,6.0,,False,shield-gas flow interrupted on purpose; weld not (yet) inspected
+EX007,EX007.wav,,,,500,20,EXAMPLE steel,argon,0.0,45000,0,,,,,,,,False,unlabelled: usable for anomaly detection only
+EX008,EX008.wav,,burn_through,ILLUSTRATIVE: visual inspection,600,20,EXAMPLE steel,argon,0.0,45000,0,1.2,9.8,0.0,1.0,7.0,7.4,,False,example row
+EX009,EX009.wav,,out_of_focus,"ILLUSTRATIVE: experiment record, focus offset set deliberately",400,20,EXAMPLE steel,argon,2.0,45000,0,1.2,9.8,0.0,1.0,,,,False,focus offset size is made up
+EX010,EX010.wav,,overline,"ILLUSTRATIVE: experiment record, condition set deliberately",300,20,EXAMPLE steel,argon,0.0,45000,0,1.2,9.8,0.0,1.0,,,,False,example row

@@ -5,6 +5,8 @@ Examples
 --------
 # Real data: put WAV files in data/raw/, describe them in data/metadata.csv
 python main.py init
+python main.py label-draft       # drafts data/metadata_draft.csv + data/label_review.csv from names
+# review the draft against the experiment log, then:  cp data/metadata_draft.csv data/metadata.csv
 python main.py inspect
 python main.py clean
 python main.py window
@@ -12,6 +14,9 @@ python main.py features
 python main.py assess            # explains what the data can (not) support
 python main.py train --models decision_tree random_forest xgboost anomaly
 python main.py explain
+python main.py power-cv          # train on other laser powers, test on the held-out one
+python main.py train-final       # train on ALL of data/raw (only with a separate test set)
+python main.py evaluate-test --dir "C:\\...\\Laser_audio\\test"   # score on the separate test folder
 python main.py compare
 
 # Software test with SYNTHETIC data (never report these results as welding performance)
@@ -54,6 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
         return p
 
     add("init", "create folders and a metadata.csv template")
+    p = add("label-draft", "draft metadata.csv (labels, power) from file/folder names")
+    p.add_argument("--rules", default=None, help="YAML/JSON label rules (default: built-in)")
     add("synth", "generate the SYNTHETIC test dataset")
     p = add("inspect", "validate metadata and quality-check recordings")
     p.add_argument("--plots", type=int, default=3, help="overview plots to save")
@@ -67,6 +74,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--models", nargs="+", default=list(P.ALL_MODELS), choices=list(P.ALL_MODELS))
     add("explain", "feature importance and SHAP for trained tree models")
     add("compare", "model comparison table")
+    p = add("train-final", "train tree models on ALL data (evaluate them on a separate test folder)")
+    p.add_argument("--models", nargs="+", default=["random_forest", "decision_tree"],
+                   choices=["random_forest", "decision_tree", "xgboost"])
+    p = add("evaluate-test", "score trained models on a separate labelled test folder")
+    p.add_argument("--dir", required=True, help="test folder (read in place, never copied)")
+    p.add_argument("--models", nargs="*", default=None, help="model files (default: all in models/)")
+    p.add_argument("--rules", default=None, help="YAML/JSON label rules")
+    p.add_argument("--labels", default=None,
+                   help="CSV with the true condition per file (columns: filename, labels, ...)")
+    p.add_argument("--write-template", action="store_true",
+                   help="only write a labels template for the folder, then stop")
+    add("power-model", "estimate laser power from sound: evaluate (leave one group out), then train")
+    p = add("power-cv", "leave-one-power-out evaluation (train on other powers, test on one)")
+    p.add_argument("--model", default="random_forest", choices=["random_forest", "decision_tree", "xgboost"])
     p = add("compare-groups", "compare feature families (e.g. MFCC vs LFCC) with grouped CV")
     p = add("all", "run every stage")
     p.add_argument("--models", nargs="+", default=list(P.ALL_MODELS), choices=list(P.ALL_MODELS))
@@ -74,6 +95,11 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("infer", "analyse one recording with trained models")
     p.add_argument("recording")
     p.add_argument("--models", nargs="*", default=None, help="model files (default: all in models/)")
+    p.add_argument("--true-power", type=float, default=None,
+                   help="the real laser power in W: shows the power model's error")
+    p.add_argument("--true-label", default=None,
+                   help="the real condition of this recording (e.g. overline): marks each model "
+                        "right or wrong")
     return ap
 
 
@@ -99,6 +125,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         if cmd == "init":
             P.stage_init(cfg)
+        elif cmd == "label-draft":
+            P.stage_label_draft(cfg, args.rules)
         elif cmd == "synth":
             from src.synthetic_data import SYNTHETIC_ROOT
             P.stage_synth(Path(args.root) if args.root else SYNTHETIC_ROOT)
@@ -121,6 +149,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             P.stage_explain(cfg)
         elif cmd == "compare":
             P.stage_compare(cfg)
+        elif cmd == "train-final":
+            res = P.stage_train_final(cfg, args.models)
+            return 0 if any(r["status"] == "trained" for r in res.values()) else 2
+        elif cmd == "evaluate-test":
+            P.stage_evaluate_test(cfg, args.dir, args.models, args.rules, args.labels,
+                                  args.write_template)
+        elif cmd == "power-model":
+            P.stage_power_model(cfg)
+        elif cmd == "power-cv":
+            P.stage_power_cv(cfg, args.model)
         elif cmd == "compare-groups":
             from src.train_random_forest import compare_feature_groups
             print(compare_feature_groups(cfg).to_string(index=False))
@@ -129,7 +167,47 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         elif cmd == "infer":
             from src.inference import analyse_recording, list_models
             models = args.models if args.models is not None else list_models(cfg.paths.models)
-            print("\n".join(analyse_recording(args.recording, models, cfg).summary_lines()))
+            if not models:
+                print("no trained models found in models/ (run train-final / train first)")
+            if args.true_label and args.true_label not in cfg.labels:
+                raise ValueError(f"unknown label {args.true_label!r}; allowed: {cfg.labels}")
+            res = analyse_recording(args.recording, models, cfg)
+            print("\n".join(res.summary_lines()))
+            comparison = None
+            if args.true_label or args.true_power is not None:
+                from src.model_compare import compare_verdicts
+                comparison = compare_verdicts(res.model_verdicts(), args.true_label,
+                                              true_power=args.true_power)
+                if args.true_label:
+                    print(f"\nTrue condition: {args.true_label}")
+                if args.true_power is not None:
+                    print(f"True power: {args.true_power:g} W")
+                for c in comparison:
+                    if c["kind"] == "power":
+                        verdict = ("nearest trained level right" if c["correct"] else
+                                   "nearest trained level wrong" if c["correct"] is False else
+                                   "true power is not a trained level")
+                        print(f"  {c['model']}: estimate {c['prediction']:.0f} W, error "
+                              f"{c['error_w']:+.0f} W ({verdict})")
+                        continue
+                    mark = "RIGHT" if c["correct"] else "WRONG"
+                    extra = ("" if c["agreement"] is None else
+                             f", {c['agreement']:.0%} of windows agreed")
+                    if not c["known_label"]:
+                        extra += " (this model was never trained on that condition)"
+                    print(f"  {mark}  {c['model']}: {c['prediction']}{extra}")
+                print("One recording cannot show which model is better in general; use "
+                      "evaluate-test on a labelled folder for that.")
+            out = cfg.paths.reports / "inference"
+            out.mkdir(parents=True, exist_ok=True)
+            res.windows.to_csv(out / f"{res.name}_windows.csv", index=False)
+            from src.evaluation import save_json
+            save_json({"recording": str(args.recording), "verdicts": res.model_verdicts(),
+                       "true_label": args.true_label, "comparison": comparison,
+                       "warnings": res.warnings, "processing": res.processing.description(),
+                       "events": res.events.to_dict(orient="records")},
+                      out / f"{res.name}_verdict.json")
+            print(f"\nsaved: {out / (res.name + '_verdict.json')}")
     except (FileNotFoundError, ValueError, P.InsufficientDataError) as exc:
         print(f"\nSTOPPED: {exc}", file=sys.stderr)
         return 1

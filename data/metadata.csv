@@ -1,1 +1,1 @@
-experiment_id,filename,labels,label_source,laser_power_w,weld_speed_mm_s,material,shield_gas,focus_position_mm,sample_rate_hz,channel,weld_start_s,weld_end_s,noise_ref_start_s,noise_ref_end_s,defect_onset_s,defect_end_s,is_synthetic,notes
+experiment_id,filename,group_id,labels,label_source,laser_power_w,weld_speed_mm_s,material,shield_gas,focus_position_mm,sample_rate_hz,channel,weld_start_s,weld_end_s,noise_ref_start_s,noise_ref_end_s,defect_onset_s,defect_end_s,exclude_intervals_s,is_synthetic,notes

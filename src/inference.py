@@ -41,13 +41,20 @@ import pandas as pd
 
 from .anomaly_detection import detect_events, score_windows
 from .config import NORMAL_LABEL, Config, default_config
-from .data_loader import AudioLoadError, AudioRecording, inspect_recording, load_audio
+from .data_loader import (
+    AudioLoadError,
+    AudioRecording,
+    amplitude_scale_for_row,
+    inspect_recording,
+    load_audio,
+)
 from .evaluation import EXPERIMENTAL_WARNING, SYNTHETIC_WARNING
 from .feature_extraction import (
     add_temporal_features,
     extract_features_from_signal,
     window_features,
 )
+from .interference import MANUAL_REASON, label_intervals, parse_intervals
 from .noise_reduction import NoiseReductionResult
 from .preprocessing import clean_recording
 from .segmentation import (
@@ -81,6 +88,7 @@ def load_bundle(path: Union[str, Path]) -> Dict[str, Any]:
         ck = load_checkpoint(path)
         return {"kind": "dl", "name": ck["name"], "checkpoint": ck, "path": str(path),
                 "classes": ck["classes"], "is_synthetic": ck.get("is_synthetic", False),
+                "train_groups": ck.get("train_groups"),
                 "sample_rate_hz": (ck.get("extra") or {}).get("sample_rate_hz"),
                 "config": ck.get("config")}
     raise ValueError(f"unsupported model file type: {path.suffix}")
@@ -125,7 +133,51 @@ class InferenceResult:
     models_run: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
     is_synthetic_model: bool = False
+    model_info: Dict[str, Dict[str, Any]] = field(default_factory=dict)
     disclaimer: str = EXPERIMENTAL_WARNING
+
+    def model_verdicts(self) -> List[Dict[str, Any]]:
+        """One verdict per model for the whole recording.
+
+        Classifier: the class with the highest MEAN probability over the usable welding windows
+        (same rule as the recording-level evaluation), with the share of windows voting for
+        each class. Anomaly model: whether any flagged event occurred, with the highest score.
+        """
+        w = self.windows
+        use = (w["phase"] == "weld") & ~w["excluded"].astype(bool)
+        d = w[use] if use.any() else w[~w["excluded"].astype(bool)]
+        out: List[Dict[str, Any]] = []
+        for name in self.models_run:
+            prefix = f"{name}_proba_"
+            pcols = [c for c in w.columns if c.startswith(prefix)]
+            if f"{name}_power_w" in w:
+                from .model_compare import summarise_power
+                levels = self.model_info.get(name, {}).get("levels_w", [])
+                s = summarise_power(d[f"{name}_power_w"].tolist(), levels)
+                out.append({"model": name, "kind": "power", "verdict": f"{s['estimate_w']:.0f} W",
+                            **s})
+            elif pcols and f"{name}_pred" in w:
+                classes = [c[len(prefix):] for c in pcols]
+                mean = d[pcols].mean()
+                k = int(np.argmax(mean.to_numpy()))
+                votes = d[f"{name}_pred"].value_counts(normalize=True)
+                out.append({
+                    "model": name, "kind": "classifier", "verdict": classes[k],
+                    "mean_probability": float(mean.iloc[k]),
+                    "mean_probabilities": {c: float(mean[pc]) for c, pc in zip(classes, pcols)},
+                    "window_votes": {c: float(votes.get(c, 0.0)) for c in classes},
+                    "n_windows": int(len(d))})
+            elif "anomaly_score" in w and name not in {o["model"] for o in out}:
+                ev = bool(d["anomaly_event"].astype(bool).any()) if "anomaly_event" in d else False
+                out.append({
+                    "model": name, "kind": "anomaly",
+                    "verdict": ("acoustically unusual (unconfirmed)" if ev
+                                else "within the learned normal range"),
+                    "max_score": float(d["anomaly_score"].max()),
+                    "threshold": float(w["anomaly_threshold"].iloc[0]),
+                    "flagged_windows": int(d["anomaly_flag"].astype(bool).sum()),
+                    "n_windows": int(len(d))})
+        return out
 
     def summary_lines(self) -> List[str]:
         L = [f"Recording: {self.name}  ({self.duration_s:.2f} s at {self.sample_rate_hz:g} Hz)",
@@ -134,6 +186,30 @@ class InferenceResult:
              f"Processing: {self.processing.method_summary}",
              f"Windows analysed: {int((self.windows['phase'] == 'weld').sum())} weld "
              f"of {len(self.windows)}"]
+        n_ex = int(self.windows["excluded"].sum()) if "excluded" in self.windows else 0
+        if n_ex:
+            L.append(f"{n_ex} window(s) excluded from alarms (voices or manual marks); see the "
+                     "processing log for the intervals.")
+        verdicts = self.model_verdicts()
+        if verdicts:
+            L.append("Model verdicts (whole recording, welding windows):")
+        for v in verdicts:
+            if v["kind"] == "classifier":
+                votes = ", ".join(f"{c} {s:.0%}" for c, s in
+                                  sorted(v["window_votes"].items(), key=lambda kv: -kv[1]))
+                L.append(f"  {v['model']}: {v['verdict']} (mean probability "
+                         f"{v['mean_probability']:.2f}; windows: {votes}; n={v['n_windows']})")
+            elif v["kind"] == "power":
+                note = (" between trained levels: untested interpolation" if v["interpolated"]
+                        else "")
+                L.append(f"  {v['model']}: about {v['estimate_w']:.0f} W (windows "
+                         f"{v['low_w']:.0f}-{v['high_w']:.0f} W; nearest trained level "
+                         f"{v['nearest_level_w']:.0f} W; trained levels "
+                         f"{', '.join(f'{x:.0f}' for x in v['levels_w'])} W{note})")
+            else:
+                L.append(f"  {v['model']}: {v['verdict']} (max score {v['max_score']:.3f}, "
+                         f"threshold {v['threshold']:.3f}, {v['flagged_windows']} of "
+                         f"{v['n_windows']} windows above it)")
         if self.is_synthetic_model:
             L.append(SYNTHETIC_WARNING)
         L.append(self.disclaimer)
@@ -221,7 +297,7 @@ def _classifier_events(df: pd.DataFrame, name: str, classes: Sequence[str], cfg:
     """Events from a classifier: windows predicted 'not normal'."""
     if NORMAL_LABEL not in classes:
         return []
-    d = df[df["phase"] == "weld"].copy()
+    d = df[(df["phase"] == "weld") & ~df["excluded"]].copy()
     d["anomaly_score"] = 1.0 - d[f"{name}_proba_{NORMAL_LABEL}"]
     d["anomaly_flag"] = d[f"{name}_pred"] != NORMAL_LABEL
     evs = detect_events(d, "anomaly_flag", "anomaly_score", cfg.anomaly.min_consecutive_windows,
@@ -236,7 +312,7 @@ def _classifier_events(df: pd.DataFrame, name: str, classes: Sequence[str], cfg:
 # Batch analysis
 # --------------------------------------------------------------------------- #
 def analyse_recording(source: Union[str, Path, AudioRecording],
-                      models: Sequence[Union[str, Path]] = (),
+                      models: Sequence[Union[str, Path, Dict[str, Any]]] = (),
                       cfg: Optional[Config] = None,
                       row: Optional[Dict[str, Any]] = None,
                       channel: Union[int, str, None] = None,
@@ -254,7 +330,8 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
     """
     base = cfg or default_config()
     warnings: List[str] = []
-    bundles = [load_bundle(p) for p in models]
+    # model files, or bundles that were already loaded (faster when analysing many files)
+    bundles = [m if isinstance(m, dict) else load_bundle(m) for m in models]
     use_cfg = config_for_bundle(bundles[0], base) if (bundles and use_model_config) else base
     if isinstance(source, AudioRecording):
         rec = source
@@ -265,18 +342,36 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
         raise ValueError("recording is not usable: " + "; ".join(insp["issues"]))
     for issue in insp["issues"]:
         warnings.append(f"input: {issue}")
+    if use_cfg.load.amplitude_scale == "from_metadata":
+        src_row: Dict[str, Any] = dict(row or {})
+        if src_row.get("amplitude_scale") is None and rec.path is not None:
+            from .labelling import LabelRules, parse_path
+            src_row["amplitude_scale"] = parse_path(rec.path.name, LabelRules()).amplitude_scale
+        scale = amplitude_scale_for_row(src_row, use_cfg)      # ValueError if none is found
+        if scale is not None:
+            rec = rec.with_samples(rec.samples * scale)
 
     out = clean_recording(rec, row, use_cfg)
     fs = float(out["sample_rate"])
     name = experiment_id or (rec.path.stem if rec.path else "recording")
+    excluded = []
+    if use_cfg.interference.enabled and use_cfg.interference.exclude_flagged_windows:
+        excluded = list(out["result"].interference_intervals_s)
+        if row is not None:
+            try:
+                excluded += label_intervals(parse_intervals(row.get("exclude_intervals_s")),
+                                            MANUAL_REASON)
+            except ValueError as exc:
+                warnings.append(f"exclude_intervals_s ignored: {exc}")
     feats = extract_features_from_signal(out["cleaned"], fs, use_cfg, name,
-                                         out["weld_interval"], row)
+                                         out["weld_interval"], row, excluded)
     if feats.empty:
         raise ValueError(f"recording shorter than one {use_cfg.segmentation.window_s}s window")
 
     events: List[Dict[str, Any]] = []
     run: List[str] = []
     synthetic = False
+    model_info: Dict[str, Dict[str, Any]] = {}
     table = feats.copy()
     for b in bundles:
         bad = _check_compatible(b, fs, use_cfg)
@@ -295,12 +390,16 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
                 table["anomaly_flag"] = sc["anomaly_flag"]
                 table["anomaly_event"] = sc["anomaly_event"]
                 table["anomaly_threshold"] = b["threshold"]
-                w = table[table["phase"] == "weld"]
+                w = table[(table["phase"] == "weld") & ~table["excluded"]]
                 for e in detect_events(w, "anomaly_flag", "anomaly_score",
                                        use_cfg.anomaly.min_consecutive_windows,
                                        use_cfg.anomaly.max_gap_windows):
                     e["model"] = b["name"]
                     events.append(e)
+            elif b["kind"] == "power":
+                from .power_model import predict_power
+                table[f"{b['name']}_power_w"] = predict_power(b, table)
+                model_info[b["name"]] = {"levels_w": list(b.get("levels_w", []))}
             elif b["kind"] == "dl":
                 pred = _predict_dl(b, out["cleaned"], fs, table, use_cfg)
                 table = pd.concat([table, pred], axis=1)
@@ -317,7 +416,7 @@ def analyse_recording(source: Union[str, Path, AudioRecording],
         name=name, sample_rate_hz=fs, duration_s=out["original"].size / fs, inspection=insp,
         processing=out["result"], weld_interval=out["weld_interval"], cleaned=out["cleaned"],
         original=out["original"], windows=table, events=ev_df, models_run=run,
-        warnings=warnings, is_synthetic_model=synthetic)
+        warnings=warnings, is_synthetic_model=synthetic, model_info=model_info)
 
 
 # --------------------------------------------------------------------------- #

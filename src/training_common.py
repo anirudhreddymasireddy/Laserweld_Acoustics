@@ -65,6 +65,29 @@ class InsufficientDataError(RuntimeError):
 # --------------------------------------------------------------------------- #
 # Loading and basic helpers
 # --------------------------------------------------------------------------- #
+GROUP_COL = "group_id"
+
+
+def usable_windows(df: pd.DataFrame, cfg: Config) -> pd.DataFrame:
+    """Windows of the configured phase (welding) that are not flagged as voice / manual
+    exclusion. Used for training, evaluation and the dataset assessment."""
+    d = df[df["phase"] == cfg.split.phase] if "phase" in df else df
+    if "excluded" in d and cfg.interference.exclude_flagged_windows:
+        d = d[~d["excluded"].fillna(False).astype(bool)]
+    return d
+
+
+def with_group_col(df: pd.DataFrame) -> pd.DataFrame:
+    """Ensure a ``group_id`` column (the independent unit for all splits). A table
+    without one treats every recording as its own group."""
+    if GROUP_COL in df.columns and df[GROUP_COL].notna().all():
+        return df
+    out = df.copy()
+    base = out["experiment_id"] if GROUP_COL not in out else out[GROUP_COL].fillna(out["experiment_id"])
+    out[GROUP_COL] = base.astype(str)
+    return out
+
+
 def load_features(path: Path) -> pd.DataFrame:
     """Read ``features.csv`` with sane dtypes."""
     path = Path(path)
@@ -72,7 +95,12 @@ def load_features(path: Path) -> pd.DataFrame:
         raise FileNotFoundError(f"{path} not found. Run the feature-extraction stage first.")
     df = pd.read_csv(path)
     df["experiment_id"] = df["experiment_id"].astype(str)
+    df = with_group_col(df)
+    df[GROUP_COL] = df[GROUP_COL].astype(str)
     df["labels"] = df["labels"].fillna("").astype(str)
+    df["excluded"] = df["excluded"].fillna(False).astype(bool) if "excluded" in df else False
+    df["exclusion_reason"] = (df["exclusion_reason"].fillna("").astype(str)
+                              if "exclusion_reason" in df else "")
     if "is_synthetic" in df:
         df["is_synthetic"] = df["is_synthetic"].astype(bool)
     return df
@@ -99,13 +127,17 @@ def resolve_single_label(labels: str, policy: str = "exclude") -> Optional[str]:
 
 
 def experiment_table(df: pd.DataFrame, cfg: Config) -> pd.DataFrame:
-    """One row per experiment: labels, resolved label, window count, flags."""
-    g = df.groupby("experiment_id", sort=True)
+    """One row per independent group (``group_id``; by default one recording each):
+    labels, resolved label, window count, flags."""
+    df = with_group_col(df)
+    g = df.groupby(GROUP_COL, sort=True)
     exp = pd.DataFrame({
         "labels": g["labels"].first(),
+        "n_recordings": g["experiment_id"].nunique(),
         "n_windows": g.size(),
         "is_synthetic": g["is_synthetic"].first() if "is_synthetic" in df else False,
         "sample_rate_hz": g["sample_rate_hz"].first(),
+        "laser_power_w": (g["laser_power_w"].first() if "laser_power_w" in df else np.nan),
     }).reset_index()
     exp["n_labels"] = exp["labels"].map(lambda s: len(parse_labels(s)))
     exp["y_label"] = exp["labels"].map(
@@ -119,7 +151,8 @@ def experiment_table(df: pd.DataFrame, cfg: Config) -> pd.DataFrame:
 @dataclass
 class DatasetAssessment:
     n_windows: int = 0
-    n_experiments: int = 0
+    n_experiments: int = 0          # independent groups (the unit of every split)
+    n_recordings: int = 0
     experiments_per_class: Dict[str, int] = field(default_factory=dict)
     windows_per_class: Dict[str, int] = field(default_factory=dict)
     n_unlabelled: int = 0
@@ -135,6 +168,7 @@ class DatasetAssessment:
     supervised_blockers: List[str] = field(default_factory=list)
     anomaly_blockers: List[str] = field(default_factory=list)
     notes: List[str] = field(default_factory=list)
+    power_table: Dict[str, Dict[str, int]] = field(default_factory=dict)   # class -> power -> welds
 
     @property
     def is_synthetic_only(self) -> bool:
@@ -144,7 +178,8 @@ class DatasetAssessment:
         L = ["# Dataset assessment", ""]
         if self.is_synthetic_only:
             L += [f"> **{SYNTHETIC_WARNING}**", ""]
-        L += [f"- windows: **{self.n_windows}**, experiments (welds): **{self.n_experiments}** "
+        L += [f"- windows: **{self.n_windows}**, recordings: **{self.n_recordings}**, "
+              f"independent groups (the unit of every split): **{self.n_experiments}** "
               f"({self.n_real} real, {self.n_synthetic} synthetic)",
               f"- unlabelled welds: {self.n_unlabelled}; multi-label welds: {self.n_multilabel}",
               f"- sampling rate(s): {self.sample_rates_hz} Hz", "",
@@ -153,6 +188,14 @@ class DatasetAssessment:
             L.append(f"| {c} | {self.experiments_per_class[c]} | "
                      f"{self.windows_per_class.get(c, 0)} | "
                      f"{'yes' if c in self.eligible_classes else 'no: ' + self.excluded_classes.get(c, '')} |")
+        if self.power_table:
+            powers = sorted({p for row in self.power_table.values() for p in row},
+                            key=lambda s: float(s.split()[0]))
+            L += ["", "Welds per class and laser power (check that classes share powers):", "",
+                  "| class | " + " | ".join(powers) + " |", "|---|" + "---|" * len(powers)]
+            for c in sorted(self.power_table):
+                L.append(f"| {c} | " + " | ".join(
+                    str(self.power_table[c].get(p, 0)) for p in powers) + " |")
         L += ["", "## Supervised classification (Decision Tree, Random Forest, XGBoost, CNNs)",
               f"**{'SUPPORTED' if self.supervised_ok else 'NOT SUPPORTED'}**"]
         L += [f"- {b}" for b in self.supervised_blockers]
@@ -164,6 +207,40 @@ class DatasetAssessment:
         return "\n".join(L) + "\n"
 
 
+def power_balance(lab: pd.DataFrame, classes: Sequence[str], width_w: float = 10.0
+                  ) -> Tuple[Dict[str, Dict[str, int]], List[str]]:
+    """Welds per (class, laser power bin) and warnings about power confounding.
+
+    ``lab`` has one row per weld with ``y_label`` and ``laser_power_w``. If two classes
+    share no laser power, a model can separate them through power-related acoustics
+    without learning anything about the condition itself.
+    """
+    if "laser_power_w" not in lab or lab["laser_power_w"].isna().all():
+        return {}, ["laser_power_w is missing for all welds: cannot check whether laser "
+                    "power is confounded with the class."]
+    notes: List[str] = []
+    n_missing = int(lab["laser_power_w"].isna().sum())
+    if n_missing:
+        notes.append(f"laser_power_w is missing for {n_missing} labelled weld(s); they are "
+                     "left out of the power-balance check.")
+    d = lab[lab["laser_power_w"].notna()].copy()
+    d["power_bin"] = (d["laser_power_w"] / width_w).round() * width_w
+    table: Dict[str, Dict[str, int]] = {}
+    sets: Dict[str, set] = {}
+    for c, g in d.groupby("y_label"):
+        counts = g["power_bin"].value_counts().sort_index()
+        table[str(c)] = {f"{int(p)} W": int(n) for p, n in counts.items()}
+        sets[str(c)] = set(g["power_bin"])
+    cls = [c for c in classes if c in sets]
+    disjoint = [(a, b) for i, a in enumerate(cls) for b in cls[i + 1:] if not (sets[a] & sets[b])]
+    if disjoint:
+        pairs = ", ".join(f"{a} vs {b}" for a, b in disjoint[:5])
+        notes.append(f"CONFOUNDING: these class pairs share no laser power: {pairs}. A model "
+                     "can separate them by power-related sound alone. Record every class at "
+                     "the same power(s) before trusting any result.")
+    return table, notes
+
+
 def assess_dataset(df: pd.DataFrame, cfg: Optional[Config] = None) -> DatasetAssessment:
     """Decide, with reasons, which experiments the available data can support."""
     cfg = cfg or default_config()
@@ -173,10 +250,23 @@ def assess_dataset(df: pd.DataFrame, cfg: Optional[Config] = None) -> DatasetAss
         a.supervised_blockers.append("feature table is empty")
         a.anomaly_blockers.append("feature table is empty")
         return a
-    d = df[df["phase"] == sc.phase] if "phase" in df else df
+    d = usable_windows(df, cfg)
     a.n_windows = int(len(d))
+    in_phase = df[df["phase"] == sc.phase] if "phase" in df else df
+    if "excluded" in in_phase and in_phase["excluded"].fillna(False).astype(bool).any():
+        ex = in_phase[in_phase["excluded"].fillna(False).astype(bool)]
+        why = ex["exclusion_reason"].value_counts().to_dict()
+        a.notes.append(f"{len(ex)} of {len(in_phase)} welding windows are excluded (voices or "
+                       f"manual marks: {why}); they are not used for training or evaluation.")
     exp = experiment_table(d, cfg)
     a.n_experiments = int(len(exp))
+    a.n_recordings = int(d["experiment_id"].nunique())
+    mixed_groups = d.groupby(GROUP_COL)["labels"].nunique() if GROUP_COL in d else None
+    if mixed_groups is not None and (mixed_groups > 1).any():
+        msg = ("some groups contain recordings with different labels: "
+               f"{mixed_groups.index[mixed_groups > 1].tolist()[:5]}")
+        a.supervised_blockers.append(msg)
+        a.anomaly_blockers.append(msg)
     a.n_unlabelled = int((exp["n_labels"] == 0).sum())
     a.n_multilabel = int((exp["n_labels"] > 1).sum())
     a.n_synthetic = int(exp["is_synthetic"].sum())
@@ -194,6 +284,10 @@ def assess_dataset(df: pd.DataFrame, cfg: Optional[Config] = None) -> DatasetAss
             a.excluded_classes[c] = f"{nw} windows < {sc.min_windows_per_class} required"
         else:
             a.eligible_classes.append(c)
+
+    labelled_classes = sorted(a.experiments_per_class)
+    a.power_table, power_notes = power_balance(lab, labelled_classes)
+    a.notes.extend(power_notes)
 
     if a.n_multilabel:
         a.notes.append(
@@ -218,9 +312,16 @@ def assess_dataset(df: pd.DataFrame, cfg: Optional[Config] = None) -> DatasetAss
             f"only {len(a.eligible_classes)} eligible class(es) {a.eligible_classes}; "
             f"at least {sc.min_classes} are required")
     if a.eligible_classes == [NORMAL_LABEL]:
-        a.supervised_blockers.append(
-            "only normal welds are available: a supervised defect classifier would be "
-            "meaningless. Use anomaly detection only.")
+        others = [c for c in a.experiments_per_class if c != NORMAL_LABEL]
+        if others:
+            a.supervised_blockers.append(
+                f"only 'normal' has enough independent groups; {others} have too few for a "
+                "train/test split. Use `main.py power-cv` (leave one laser power out) for these "
+                "classes, and the anomaly detector.")
+        else:
+            a.supervised_blockers.append(
+                "only normal welds are available: a supervised defect classifier would be "
+                "meaningless. Use anomaly detection only.")
     elif a.eligible_classes and NORMAL_LABEL not in a.eligible_classes:
         a.notes.append("no eligible 'normal' class: the classifier would only separate "
                        "defect types and cannot say whether a weld is normal.")
@@ -275,20 +376,30 @@ class SplitResult:
     seed: int
 
     def ids(self) -> Dict[str, List[str]]:
+        """Recording IDs per partition."""
         return {k: sorted(getattr(self, k)["experiment_id"].unique().tolist())
+                for k in ("train", "val", "test")}
+
+    def group_ids(self) -> Dict[str, List[str]]:
+        """Group IDs (the unit that was split) per partition."""
+        return {k: sorted(with_group_col(getattr(self, k))[GROUP_COL].unique().tolist())
                 for k in ("train", "val", "test")}
 
 
 def assert_no_leakage(*parts: pd.DataFrame) -> None:
-    """Raise if any ``experiment_id`` appears in more than one partition."""
-    seen: Dict[str, int] = {}
-    for i, p in enumerate(parts):
-        for eid in p["experiment_id"].unique():
-            if eid in seen and seen[eid] != i:
-                raise AssertionError(
-                    f"DATA LEAKAGE: experiment {eid!r} appears in partitions "
-                    f"{seen[eid]} and {i}")
-            seen[eid] = i
+    """Raise if any recording (``experiment_id``) or group (``group_id``) appears in more
+    than one partition."""
+    for col in ("experiment_id", GROUP_COL):
+        if not all(col in p.columns for p in parts):
+            continue
+        seen: Dict[str, int] = {}
+        for i, p in enumerate(parts):
+            for eid in p[col].unique():
+                if eid in seen and seen[eid] != i:
+                    raise AssertionError(
+                        f"DATA LEAKAGE: {col} {eid!r} appears in partitions "
+                        f"{seen[eid]} and {i}")
+                seen[eid] = i
 
 
 def _hold_out(labels_by_exp: pd.Series, frac: float, rng: np.random.Generator,
@@ -316,11 +427,17 @@ def grouped_split(df: pd.DataFrame, cfg: Config, y_col: str = "y_label",
                   need_val: bool = False) -> SplitResult:
     """Stratified train / (val) / test split by complete experiment.
 
-    ``df`` must contain ``experiment_id`` and ``y_col`` (one label per
-    experiment). All windows of an experiment go to the same partition.
+    ``df`` must contain ``y_col`` and ``group_id`` (else each recording is its own
+    group). All windows of a group, hence of every recording in it, go to the same
+    partition, and all recordings of a group must share one label.
     """
     sc = cfg.split
-    per_exp = df.groupby("experiment_id")[y_col].first()
+    df = with_group_col(df)
+    n_labels = df.groupby(GROUP_COL)[y_col].nunique()
+    if (n_labels > 1).any():
+        raise ValueError("groups with recordings of different labels cannot be split as one "
+                         f"unit: {n_labels.index[n_labels > 1].tolist()[:5]}")
+    per_exp = df.groupby(GROUP_COL)[y_col].first()
     rng = np.random.default_rng(sc.seed)
     train_ids, test_ids = _hold_out(per_exp, sc.test_size, rng, require_each_class=True)
     val_ids: List[str] = []
@@ -331,9 +448,9 @@ def grouped_split(df: pd.DataFrame, cfg: Config, y_col: str = "y_label",
             raise InsufficientDataError(
                 "not enough welds per class to build a validation set "
                 "(need >= 2 training welds in at least one class)")
-    tr = df[df["experiment_id"].isin(train_ids)].copy()
-    va = df[df["experiment_id"].isin(val_ids)].copy()
-    te = df[df["experiment_id"].isin(test_ids)].copy()
+    tr = df[df[GROUP_COL].isin(train_ids)].copy()
+    va = df[df[GROUP_COL].isin(val_ids)].copy()
+    te = df[df[GROUP_COL].isin(test_ids)].copy()
     assert_no_leakage(tr, va, te)
     return SplitResult(tr, va, te, sorted(per_exp.unique().tolist()), sc.seed)
 
@@ -351,7 +468,7 @@ def prepare_supervised_table(df: pd.DataFrame, cfg: Config,
         raise InsufficientDataError(
             "Supervised training is not supported by this dataset:\n- "
             + "\n- ".join(assessment.supervised_blockers))
-    d = df[df["phase"] == cfg.split.phase].copy() if "phase" in df else df.copy()
+    d = usable_windows(df, cfg).copy()
     d["y_label"] = d["labels"].map(lambda s: resolve_single_label(s, cfg.split.multilabel_policy))
     d = d[d["y_label"].isin(assessment.eligible_classes)].copy()
     return d, list(assessment.eligible_classes)
@@ -362,12 +479,13 @@ def make_group_cv(train: pd.DataFrame, cfg: Config, y_col: str = "y_label"
     """Group-aware, stratified CV folds (lists of index arrays), or ``None`` if
     there are too few welds per class for >= 2 folds."""
     from sklearn.model_selection import StratifiedGroupKFold
-    per_class = train.groupby(y_col)["experiment_id"].nunique()
+    train = with_group_col(train)
+    per_class = train.groupby(y_col)[GROUP_COL].nunique()
     n_splits = min(cfg.split.cv_folds, int(per_class.min()))
     if n_splits < 2:
         return None
     cv = StratifiedGroupKFold(n_splits=n_splits, shuffle=True, random_state=cfg.split.seed)
-    return list(cv.split(train, train[y_col], train["experiment_id"]))
+    return list(cv.split(train, train[y_col], train[GROUP_COL]))
 
 
 # --------------------------------------------------------------------------- #
@@ -435,6 +553,7 @@ def evaluate_predictions(name: str, test: pd.DataFrame, proba: np.ndarray,
         "window_level": window, "weld_level": weld,
         "weld_level_predictions": weld_df.to_dict(orient="records"),
         "n_test_welds": int(t["experiment_id"].nunique()),
+        "n_test_groups": int(with_group_col(t)[GROUP_COL].nunique()),
         "notes": ["Window labels are inherited from the weld.",
                   "Weld-level metrics rest on very few test welds; wide uncertainty."],
     }
@@ -459,7 +578,8 @@ def evaluate_predictions(name: str, test: pd.DataFrame, proba: np.ndarray,
                  "detection_rate": lat.get("detection_rate"),
                  "median_latency_s": lat.get("median_latency_s"),
                  "normal_weld_false_alarm_rate": lat.get("normal_weld_false_alarm_rate"),
-                 "n_test_welds": payload["n_test_welds"]}
+                 "n_test_welds": payload["n_test_welds"],
+                 "n_test_groups": payload["n_test_groups"]}
         summary[0].update(extra)
         figures["roc_pr_not_normal"] = plot_roc_pr(true_def, score, "not-normal vs normal")
     payload["summary"] = summary
@@ -596,6 +716,7 @@ def run_supervised_sklearn(
             "feature_columns": cols, "selected_features": sel,
             "created_utc": payload["created_utc"], "is_synthetic": payload["is_synthetic"],
             "train_experiments": split.ids()["train"],
+            "train_groups": split.group_ids()["train"],
             "test_experiments": split.ids()["test"], "config": cfg.to_dict(),
             "notice": EXPERIMENTAL_WARNING,
         })

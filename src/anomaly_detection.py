@@ -56,6 +56,7 @@ from .evaluation import (
 from .feature_extraction import feature_columns
 from .visualization import plot_event_timeline
 from .training_common import (
+    GROUP_COL,
     InsufficientDataError,
     assess_dataset,
     assert_no_leakage,
@@ -64,7 +65,9 @@ from .training_common import (
     load_features,
     save_model_bundle,
     selected_feature_names,
+    usable_windows,
     set_global_seed,
+    with_group_col,
     write_assessment,
 )
 
@@ -154,13 +157,14 @@ class AnomalySplit:
 
 
 def split_for_anomaly(feat: pd.DataFrame, cfg: Config) -> AnomalySplit:
-    """Experiment-level split described in the module docstring."""
+    """Group-level split described in the module docstring (a group is one experiment, or
+    one recording when no ``group_id`` is given; recordings never straddle partitions)."""
     sc = cfg.split
-    d = feat[feat["phase"] == sc.phase].copy() if "phase" in feat else feat.copy()
+    d = with_group_col(usable_windows(feat, cfg).copy())
     exp = experiment_table(d, cfg)
     is_normal = exp["labels"].map(lambda s: parse_labels(s) == [NORMAL_LABEL])
     is_unlab = exp["n_labels"] == 0
-    normal_ids = sorted(exp.loc[is_normal, "experiment_id"])
+    normal_ids = sorted(exp.loc[is_normal, GROUP_COL])
     rng = np.random.default_rng(cfg.anomaly.seed)
     # Known-normal welds: test hold-out first, then threshold calibration.
     ids = list(normal_ids)
@@ -171,15 +175,15 @@ def split_for_anomaly(feat: pd.DataFrame, cfg: Config) -> AnomalySplit:
     calib_ids, train_ids = rest[:n_cal], rest[n_cal:]
     if cfg.anomaly.use_unlabelled_for_training:
         # Unlabelled welds may only ever be TRAINING data, never calibration/test.
-        train_ids = train_ids + sorted(exp.loc[is_unlab, "experiment_id"])
+        train_ids = train_ids + sorted(exp.loc[is_unlab, GROUP_COL])
     if len(train_ids) < 2:
         raise InsufficientDataError(
             f"only {len(train_ids)} normal weld(s) left for training after holding out "
             f"{len(test_norm)} for test and {len(calib_ids)} for threshold calibration")
     train_set, calib_set = set(train_ids), set(calib_ids)
-    not_train = ~d["experiment_id"].isin(train_set | calib_set)
-    tr = d[d["experiment_id"].isin(train_set)].copy()
-    ca = d[d["experiment_id"].isin(calib_set)].copy()
+    not_train = ~d[GROUP_COL].isin(train_set | calib_set)
+    tr = d[d[GROUP_COL].isin(train_set)].copy()
+    ca = d[d[GROUP_COL].isin(calib_set)].copy()
     te = d[not_train].copy()
     assert_no_leakage(tr, ca, te)
     return AnomalySplit(tr, ca, te)
@@ -255,6 +259,8 @@ def train_anomaly_detector(cfg: Config, features: Optional[pd.DataFrame] = None,
         "sample_rate_hz": float(features["sample_rate_hz"].iloc[0]),
         "threshold_quantile": q, "feature_columns": cols, "selected_features": sel,
         "train_experiments": sorted(sp.train["experiment_id"].unique().tolist()),
+        "train_groups": sorted(with_group_col(sp.train)[GROUP_COL].astype(str).unique().tolist()),
+        "calibration_groups": sorted(with_group_col(sp.calib)[GROUP_COL].astype(str).unique().tolist()),
         "calibration_experiments": sorted(sp.calib["experiment_id"].unique().tolist()),
         "is_synthetic": bool(features["is_synthetic"].all()) if "is_synthetic" in features else False,
         "config": cfg.to_dict(), "notice": EXPERIMENTAL_WARNING,

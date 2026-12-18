@@ -3,6 +3,7 @@
 Stages (each can be run alone from ``main.py``)
 -----------------------------------------------
 init          create folders and an empty ``data/metadata.csv`` template
+label-draft   draft metadata (labels, laser power) from file/folder names, plus a review list
 synth         write a SYNTHETIC test dataset (software testing only)
 inspect       validate metadata, quality-check every recording, overview plots
 clean         raw -> cleaned recordings (+ processing log per file)
@@ -83,6 +84,17 @@ def stage_synth(root: Optional[Path] = None, seed: int = 0) -> Config:
     return cfg
 
 
+def stage_label_draft(cfg: Config, rules_path: Optional[str] = None) -> Dict[str, Any]:
+    """Draft metadata from the file/folder names in ``data/raw`` (never overwrites
+    ``metadata.csv``; writes ``metadata_draft.csv`` and ``label_review.csv``)."""
+    from .labelling import LabelRules, write_draft
+    rules = LabelRules.from_file(rules_path) if rules_path else LabelRules()
+    res = write_draft(cfg.paths.raw, cfg.paths.data, rules)
+    _say(res["summary"])
+    _say(f"\nwritten: {res['draft']}\n         {res['review']}")
+    return res
+
+
 def _load_meta(cfg: Config) -> pd.DataFrame:
     meta = load_metadata(cfg.paths.metadata_csv)
     if meta.empty:
@@ -125,6 +137,13 @@ def stage_clean(cfg: Config, overwrite: Optional[bool] = None) -> pd.DataFrame:
                          + "\n".join(str(e) for e in errors))
     log = process_dataset(meta, cfg, overwrite=overwrite)
     _say(log.groupby("status").size().to_string())
+    if "voices_flagged_s" in log:
+        hit = log[log["voices_flagged_s"].fillna(0) > 0]
+        if len(hit):
+            _say(f"\n{len(hit)} recording(s) contain stretches flagged as voices; their windows are "
+                 "excluded from training and scoring (audio unchanged). Please listen to them:")
+            for _, r in hit.iterrows():
+                _say(f"  {r['filename']}: {r['voices_flagged']} stretch(es), {r['voices_flagged_s']} s")
     return log
 
 
@@ -155,6 +174,13 @@ def stage_features(cfg: Config) -> pd.DataFrame:
         windows = pd.read_csv(cfg.paths.windows_csv)
         windows["experiment_id"] = windows["experiment_id"].astype(str)
         windows["labels"] = windows["labels"].fillna("").astype(str)
+        if "group_id" not in windows:
+            windows["group_id"] = windows["experiment_id"]
+        windows["group_id"] = windows["group_id"].astype(str)
+        windows["excluded"] = (windows["excluded"].fillna(False).astype(bool)
+                               if "excluded" in windows else False)
+        windows["exclusion_reason"] = (windows["exclusion_reason"].fillna("").astype(str)
+                                       if "exclusion_reason" in windows else "")
         windows["filename"] = windows["filename"].fillna("").astype(str)
         windows["channel"] = windows["channel"].fillna("").astype(str)
         windows["is_synthetic"] = windows["is_synthetic"].astype(bool)
@@ -265,6 +291,90 @@ def stage_explain(cfg: Config) -> Dict[str, Any]:
     return out
 
 
+def stage_power_cv(cfg: Config, model: str = "random_forest") -> Dict[str, Any]:
+    """Leave-one-power-out evaluation (see ``power_cv``)."""
+    from .power_cv import leave_one_power_out
+    feats = load_features(cfg.paths.features_csv)
+    res = leave_one_power_out(cfg, feats, model)
+    show = res["table"]
+    keep = [c for c in show.columns if not c.startswith("recall_") or c == "recall_not_normal"]
+    _say(show[keep].round(3).to_string(index=False))
+    for s in res["skipped"]:
+        _say(f"skipped {s['held_out_power_w']:g} W: {s['reason']}")
+    _say(f"\nsaved: {cfg.paths.reports / f'leave_one_power_out_{model}.md'}")
+    return res
+
+
+def stage_train_final(cfg: Config, which: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+    """Train final models on all usable labelled data (for use with a separate test set)."""
+    from .final_training import train_final
+    feats = load_features(cfg.paths.features_csv)
+    out: Dict[str, Dict[str, Any]] = {}
+    for name in which:
+        try:
+            b = train_final(name, cfg, feats)
+            out[name] = {"status": "trained", "model": b.get("path"), "classes": b["classes"],
+                         "left_out": b["dropped_classes"]}
+            _say(f"{name}_final: classes {b['classes']}, {len(b['train_groups'])} training groups"
+                 + (f"; left out {b['dropped_classes']}" if b["dropped_classes"] else "")
+                 + f" -> {b.get('path')}")
+        except InsufficientDataError as exc:
+            out[name] = {"status": "refused", "reason": str(exc)}
+            _say(f"REFUSED {name}: {exc}")
+    return out
+
+
+def stage_evaluate_test(cfg: Config, folder: str, models: Optional[Sequence[str]] = None,
+                        rules_path: Optional[str] = None, labels_csv: Optional[str] = None,
+                        write_template: bool = False) -> Dict[str, Any]:
+    """Score trained models on a separate labelled test folder (read in place)."""
+    from .external_test import evaluate_test_folder, write_label_template
+    from .inference import list_models
+    from .labelling import LabelRules
+    rules = LabelRules.from_file(rules_path) if rules_path else LabelRules()
+    if write_template:
+        path = write_label_template(folder, cfg.paths.reports / "external_test" /
+                                    "test_labels_template.csv", rules)
+        _say(f"written: {path}\nFill in the true condition in the 'labels' column (normal, "
+             "out_of_focus, overline, ...) and the power if missing, then run:\n"
+             f"  python main.py evaluate-test --dir \"{folder}\" --labels \"{path}\"")
+        return {"template": path}
+    paths = list(models) if models else [str(p) for p in list_models(cfg.paths.models)]
+    res = evaluate_test_folder(folder, paths, cfg, rules, labels_csv=labels_csv)
+    for name, v in res["independence"].items():
+        ok = v["checked"] and not v["overlap"] and not v.get("possible_overlap")
+        _say(f"{'OK   ' if ok else 'CHECK'} {name}: {v['note']}")
+    _say("\n" + res["ranking"]["conclusion"])
+    rt = pd.DataFrame(res["ranking"]["table"])
+    if not rt.empty:
+        cols = [c for c in ("rank", "model", "n_correct", "n_recordings", "recording_accuracy",
+                            "ci95_low", "ci95_high", "recall_not_normal", "fpr_not_normal")
+                if c in rt]
+        _say(rt[cols].round(3).to_string(index=False))
+    for e in res["errors"][:10]:
+        _say(f"problem: {e['filename']}: {e['error']}")
+    _say(f"\nsaved: {res['out_dir'] / 'summary.md'}")
+    return res
+
+
+def stage_power_model(cfg: Config) -> Dict[str, Any]:
+    """Evaluate (leave one group out) and train the power-from-sound model."""
+    from .power_model import evaluate_power_logo, train_power_model
+    feats = load_features(cfg.paths.features_csv)
+    ev = evaluate_power_logo(cfg, feats)
+    o = ev["overall"]
+    _say(f"Leave-one-group-out over {o['n_groups']} groups / {o['n_recordings']} recordings "
+         f"(levels {o['levels_w']} W):")
+    _say(f"  mean absolute error {o['mae_w_seen_levels']:.0f} W, nearest level right "
+         f"{o['level_accuracy_seen_levels']:.0%} (folds whose power level was in training)")
+    if o["n_unseen_level_folds"]:
+        _say(f"  {o['n_unseen_level_folds']} group(s) had no other group at their power: not fair")
+    _say(ev["per_group"].round(1).to_string(index=False))
+    b = train_power_model(cfg, feats)
+    _say(f"\nsaved: {b['path']}\nreport: {cfg.paths.reports / 'power_model_evaluation.md'}")
+    return {"evaluation": ev, "bundle": b}
+
+
 def stage_compare(cfg: Config) -> pd.DataFrame:
     df, csv, md = write_comparison(cfg.paths.reports)
     _say(f"comparison: {csv}, {md}")
@@ -294,7 +404,7 @@ def stage_all(cfg: Config, models: Sequence[str] = ALL_MODELS, overwrite: bool =
 
 
 __all__: List[str] = [
-    "ALL_MODELS", "stage_init", "stage_synth", "stage_inspect", "stage_clean", "stage_window",
+    "ALL_MODELS", "stage_init", "stage_label_draft", "stage_synth", "stage_inspect", "stage_clean", "stage_window",
     "stage_features", "stage_spectrograms", "stage_assess", "stage_train", "stage_explain",
-    "stage_compare", "stage_all", "feature_columns",
+    "stage_compare", "stage_power_cv", "stage_power_model", "stage_train_final", "stage_evaluate_test", "stage_all", "feature_columns",
 ]

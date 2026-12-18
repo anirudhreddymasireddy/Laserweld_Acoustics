@@ -75,7 +75,7 @@ class ArrayDataset(Dataset):
 
     def __init__(self, X: np.ndarray, y: np.ndarray):
         self.X = torch.from_numpy(np.ascontiguousarray(X, dtype=np.float32))
-        self.y = torch.from_numpy(np.asarray(y, dtype=np.int64))
+        self.y = torch.from_numpy(np.array(y, dtype=np.int64))
 
     def __len__(self) -> int:
         return int(self.y.shape[0])
@@ -263,6 +263,7 @@ def run_deep_learning(name: str, cfg: Config, dl: Any, features: Optional[pd.Dat
         "created_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "is_synthetic": bool(table["is_synthetic"].all()) if "is_synthetic" in table else False,
         "train_experiments": split.ids()["train"], "val_experiments": split.ids()["val"],
+        "train_groups": split.group_ids()["train"] + split.group_ids()["val"],
         "test_experiments": split.ids()["test"], "extra": data_description,
         "config": cfg.to_dict(), "notice": EXPERIMENTAL_WARNING,
     }
