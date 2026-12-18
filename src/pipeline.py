@@ -325,19 +325,32 @@ def stage_train_final(cfg: Config, which: Sequence[str]) -> Dict[str, Dict[str, 
 
 
 def stage_evaluate_test(cfg: Config, folder: str, models: Optional[Sequence[str]] = None,
-                        rules_path: Optional[str] = None) -> Dict[str, Any]:
+                        rules_path: Optional[str] = None, labels_csv: Optional[str] = None,
+                        write_template: bool = False) -> Dict[str, Any]:
     """Score trained models on a separate labelled test folder (read in place)."""
-    from .external_test import evaluate_test_folder
+    from .external_test import evaluate_test_folder, write_label_template
     from .inference import list_models
     from .labelling import LabelRules
     rules = LabelRules.from_file(rules_path) if rules_path else LabelRules()
+    if write_template:
+        path = write_label_template(folder, cfg.paths.reports / "external_test" /
+                                    "test_labels_template.csv", rules)
+        _say(f"written: {path}\nFill in the true condition in the 'labels' column (normal, "
+             "out_of_focus, overline, ...) and the power if missing, then run:\n"
+             f"  python main.py evaluate-test --dir \"{folder}\" --labels \"{path}\"")
+        return {"template": path}
     paths = list(models) if models else [str(p) for p in list_models(cfg.paths.models)]
-    res = evaluate_test_folder(folder, paths, cfg, rules)
+    res = evaluate_test_folder(folder, paths, cfg, rules, labels_csv=labels_csv)
     for name, v in res["independence"].items():
         ok = v["checked"] and not v["overlap"] and not v.get("possible_overlap")
         _say(f"{'OK   ' if ok else 'CHECK'} {name}: {v['note']}")
-    if not res["summary"].empty:
-        _say(res["summary"].round(3).to_string(index=False))
+    _say("\n" + res["ranking"]["conclusion"])
+    rt = pd.DataFrame(res["ranking"]["table"])
+    if not rt.empty:
+        cols = [c for c in ("rank", "model", "n_correct", "n_recordings", "recording_accuracy",
+                            "ci95_low", "ci95_high", "recall_not_normal", "fpr_not_normal")
+                if c in rt]
+        _say(rt[cols].round(3).to_string(index=False))
     for e in res["errors"][:10]:
         _say(f"problem: {e['filename']}: {e['error']}")
     _say(f"\nsaved: {res['out_dir'] / 'summary.md'}")

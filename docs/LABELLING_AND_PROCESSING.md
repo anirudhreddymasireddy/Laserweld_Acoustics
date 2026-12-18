@@ -200,6 +200,19 @@ python main.py train --models anomaly
 python main.py evaluate-test --dir "C:\\Users\\hp\\Downloads\\Laser Accoustics Daten\\Laser_audio\\test"
 ```
 
+**Test files with other names.** If the names do not say the condition, write a labels template, fill in the true
+condition per file, and pass it in:
+
+```bash
+python main.py evaluate-test --dir "C:\\...\\test" --write-template
+# edit reports\external_test\test_labels_template.csv: fill the 'labels' column
+python main.py evaluate-test --dir "C:\\...\\test" --labels reports\external_test\test_labels_template.csv
+```
+
+The report then ranks the models ("Which model did best") by how many test recordings each got right, with a 95 %
+interval. If the intervals of the best two overlap, the test set is too small to say which is better, and the report
+says so. (Even 7 of 7 correct is compatible with a true accuracy of about 65 %.)
+
 `evaluate-test` reads labels, power and experiment from the names exactly like `label-draft`, runs every file through
 the processing stored in the model, and writes `reports/external_test/summary.md`. It first checks whether test
 experiments (experiment@power) were used for training; **if they were, the result is not a fair test** and is marked
@@ -212,6 +225,10 @@ a test set.
 python main.py infer "C:\\path\\to\\recording.wav"              # every model in models\
 python main.py infer "C:\\path\\to\\recording.wav" --models models\random_forest_final.joblib
 ```
+
+If you know the real condition, add `--true-label overline` (or `normal`, `out_of_focus`): each model is then
+marked RIGHT or WRONG, with the share of windows that agreed. One recording cannot show which model is better in
+general.
 
 For each model it prints one verdict for the whole recording: for the classifiers the condition with the highest
 mean probability over the welding windows, plus how the windows voted; for the anomaly model whether the recording

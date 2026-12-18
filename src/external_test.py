@@ -47,7 +47,104 @@ from .evaluation import (
 from .independence import independence_report
 from .inference import analyse_recording, load_bundle
 from .labelling import LabelRules, draft_metadata
+from .model_compare import rank_models
+from .data_loader import parse_labels
 from .training_common import resolve_single_label
+
+TEMPLATE_COLUMNS = ["filename", "labels", "laser_power_w", "group_id", "notes"]
+
+
+def write_label_template(folder: Union[str, Path], path: Union[str, Path],
+                         rules: Optional[LabelRules] = None) -> Path:
+    """Write a CSV with one row per test file, pre-filled with what the names tell. Fill in the
+    true condition (``labels``) where it is empty or wrong, then pass it with ``--labels``."""
+    meta, _ = draft_metadata(folder, rules)
+    if meta.empty:
+        raise FileNotFoundError(f"no audio files found under {folder}")
+    t = meta.reindex(columns=TEMPLATE_COLUMNS)
+    t["notes"] = meta["notes"].str.replace("DRAFT - ", "", regex=False)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    t.to_csv(path, index=False)
+    return path
+
+
+def apply_labels_file(meta: pd.DataFrame, labels_csv: Union[str, Path], cfg: Config
+                      ) -> pd.DataFrame:
+    """Override labels / power / group of ``meta`` with a user-made CSV (column ``filename``,
+    matched by relative path or, if unique, by file name). Raises ``ValueError`` for unknown files
+    or labels, so a typing mistake cannot silently change the evaluation."""
+    lab = pd.read_csv(labels_csv, dtype={"filename": str, "labels": str, "group_id": str})
+    if "filename" not in lab:
+        raise ValueError(f"{labels_csv} needs a 'filename' column")
+    out = meta.copy()
+    rel = {str(f).replace("\\", "/"): i for i, f in zip(out.index, out["filename"])}
+    base: Dict[str, List[Any]] = {}
+    for i, f in zip(out.index, out["filename"]):
+        base.setdefault(Path(str(f)).name, []).append(i)
+    problems: List[str] = []
+    for _, r in lab.iterrows():
+        f = str(r["filename"]).replace("\\", "/")
+        idx = rel.get(f)
+        if idx is None:
+            hits = base.get(Path(f).name, [])
+            idx = hits[0] if len(hits) == 1 else None
+        if idx is None:
+            problems.append(f"{f}: not found in the test folder (or ambiguous)")
+            continue
+        if "labels" in lab and pd.notna(r.get("labels")) and str(r["labels"]).strip():
+            labels = parse_labels(r["labels"])
+            unknown = [x for x in labels if x not in cfg.labels]
+            if unknown:
+                problems.append(f"{f}: unknown label(s) {unknown}; allowed: {cfg.labels}")
+                continue
+            out.loc[idx, "labels"] = ";".join(labels)
+            out.loc[idx, "label_source"] = "test labels file"
+        if "laser_power_w" in lab and pd.notna(r.get("laser_power_w")):
+            out.loc[idx, "laser_power_w"] = float(r["laser_power_w"])
+        if "group_id" in lab and pd.notna(r.get("group_id")) and str(r["group_id"]).strip():
+            out.loc[idx, "group_id"] = str(r["group_id"]).strip()
+    if problems:
+        raise ValueError("labels file problems:\n- " + "\n- ".join(problems))
+    return out
+
+
+def _ranking_input(name: str, res: Dict[str, Any], pred: pd.DataFrame) -> Dict[str, Any]:
+    """Recording-level right/wrong counts for one model (``rank_models`` input)."""
+    d = _usable(pred)
+    d = d[d["y_true"].notna()]
+    row: Dict[str, Any] = {"model": name, "n_recordings": 0, "n_correct": 0}
+    if res["kind"] == "classifier":
+        if f"{name}_pred" not in d:
+            return row
+        d = d[d[f"{name}_pred"].notna() & d["y_true"].isin(res["classes"])]
+        if d.empty:
+            return row
+        pcols = [f"{name}_proba_{c}" for c in res["classes"]]
+        mean = d.groupby("experiment_id")[pcols].mean()
+        truth = d.groupby("experiment_id")["y_true"].first()
+        verdict = mean.to_numpy().argmax(axis=1)
+        pred_lab = [res["classes"][int(i)] for i in verdict]
+        row["n_recordings"] = int(len(mean))
+        row["n_correct"] = int(sum(p == t for p, t in zip(pred_lab, truth.reindex(mean.index))))
+        w = res.get("window_level", {})
+        row["window_accuracy"] = w.get("accuracy")
+        row["balanced_accuracy"] = res.get("recording_level", {}).get("balanced_accuracy")
+        nn = res.get("not_normal_window", {})
+    else:
+        if "anomaly_score" not in d:
+            return row
+        d = d[d["anomaly_score"].notna()]
+        rec = d.groupby("experiment_id").agg(
+            truth=("y_true", "first"),
+            alarm=("anomaly_event", lambda s: bool(s.fillna(False).astype(bool).any())))
+        right = (rec["alarm"] == (rec["truth"] != NORMAL_LABEL))
+        row["n_recordings"] = int(len(rec))
+        row["n_correct"] = int(right.sum())
+        nn = res.get("not_normal_recording", {})
+    row["recall_not_normal"] = nn.get("recall")
+    row["fpr_not_normal"] = nn.get("fpr")
+    return row
 
 logger = logging.getLogger(__name__)
 
@@ -147,7 +244,8 @@ def _summary_rows(name: str, res: Dict[str, Any], indep: Dict[str, Any]) -> List
 
 def evaluate_test_folder(folder: Union[str, Path], models: Sequence[Union[str, Path]],
                          cfg: Config, rules: Optional[LabelRules] = None,
-                         out_dir: Optional[Path] = None) -> Dict[str, Any]:
+                         out_dir: Optional[Path] = None,
+                         labels_csv: Optional[Union[str, Path]] = None) -> Dict[str, Any]:
     """Run ``models`` on every recording below ``folder`` and score them against the labels in
     the names. Returns ``{"summary", "metrics", "independence", "errors", "predictions"}``."""
     folder = Path(folder)
@@ -158,6 +256,10 @@ def evaluate_test_folder(folder: Union[str, Path], models: Sequence[Union[str, P
     meta, review = draft_metadata(folder, rules)
     if meta.empty:
         raise FileNotFoundError(f"no audio files found under {folder}")
+    if labels_csv is not None:
+        meta = apply_labels_file(meta, labels_csv, cfg)
+        labelled = set(meta.loc[meta["labels"] != "", "filename"])
+        review = review[~review["filename"].isin(labelled)]
     bundles = [load_bundle(m) for m in models]
     indep = independence_report(meta["group_id"].replace("", np.nan).fillna(meta["experiment_id"]),
                                 bundles)
@@ -201,16 +303,19 @@ def evaluate_test_folder(folder: Union[str, Path], models: Sequence[Union[str, P
         metrics[name] = res
         rows.extend(_summary_rows(name, res, indep.get(name, {})))
     summary = pd.DataFrame(rows)
+    ranking = rank_models([_ranking_input(n, r, pred) for n, r in metrics.items()])
+    rank_df = pd.DataFrame(ranking["table"])
 
     out_dir = Path(out_dir) if out_dir else cfg.paths.reports / "external_test"
     out_dir.mkdir(parents=True, exist_ok=True)
     keep = [c for c in pred.columns if not c.startswith(("td_", "fd_", "tf_", "tp_"))]
     pred[keep].to_csv(out_dir / "predictions.csv", index=False)
     summary.to_csv(out_dir / "summary.csv", index=False)
+    rank_df.to_csv(out_dir / "ranking.csv", index=False)
     payload = {"folder": str(folder), "n_files": int(len(meta)),
                "n_analysed": int(pred["experiment_id"].nunique()), "errors": errors,
                "label_review": review.to_dict(orient="records"), "independence": indep,
-               "metrics": metrics}
+               "metrics": metrics, "ranking": ranking}
     save_json(payload, out_dir / "metrics.json")
 
     synthetic = any(bool(b.get("is_synthetic")) for b in bundles)
@@ -224,6 +329,12 @@ def evaluate_test_folder(folder: Union[str, Path], models: Sequence[Union[str, P
         ok = v["checked"] and not v["overlap"] and not v.get("possible_overlap")
         flag = "" if ok else " **(check)**"
         lines.append(f"- {name}: {v['note']}{flag}")
+    lines += ["", "## Which model did best (recording level)", "", ranking["conclusion"], ""]
+    if not rank_df.empty:
+        cols = [c for c in ("rank", "model", "n_correct", "n_recordings", "recording_accuracy",
+                            "ci95_low", "ci95_high", "balanced_accuracy", "window_accuracy",
+                            "recall_not_normal", "fpr_not_normal") if c in rank_df]
+        lines += [df_to_markdown(rank_df[cols]), ""]
     lines += ["", "## Summary", ""]
     present = sorted({c for m in metrics.values() for c in m.get("classes_in_test", [])})
     if len(present) < 2:
@@ -246,4 +357,4 @@ def evaluate_test_folder(folder: Union[str, Path], models: Sequence[Union[str, P
         lines += ["## Problems", ""] + [f"- {e['filename']}: {e['error']}" for e in errors[:30]]
     (out_dir / "summary.md").write_text("\n".join(lines) + "\n")
     return {"summary": summary, "metrics": metrics, "independence": indep, "errors": errors,
-            "predictions": pred, "out_dir": out_dir}
+            "predictions": pred, "out_dir": out_dir, "ranking": ranking}

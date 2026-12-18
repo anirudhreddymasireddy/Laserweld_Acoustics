@@ -221,3 +221,25 @@ def test_cli_infer_prints_and_saves_the_verdict(models, capsys):
     saved = json.loads((models.paths.reports / "inference" / "SYNTH_P001_verdict.json").read_text())
     assert saved["verdicts"][0]["model"] == "decision_tree"
     assert (models.paths.reports / "inference" / "SYNTH_P001_windows.csv").exists()
+
+
+def test_cli_infer_with_the_true_label(models, capsys):
+    import json
+    import main as cli
+    rc = cli.main(["infer", str(raw_file(models, "SYNTH_P002")), "--root", str(models.paths.root),
+                   "--true-label", "porosity",
+                   "--models", str(models.paths.models / "decision_tree.joblib"),
+                   str(models.paths.models / "isolation_forest.joblib")])
+    out = capsys.readouterr().out
+    assert rc == 0 and "True condition: porosity" in out
+    assert ("RIGHT" in out or "WRONG" in out) and "cannot show which model is better" in out
+    saved = json.loads((models.paths.reports / "inference" / "SYNTH_P002_verdict.json").read_text())
+    assert saved["true_label"] == "porosity" and len(saved["comparison"]) == 2
+
+
+def test_cli_infer_rejects_an_unknown_true_label(models, capsys):
+    import main as cli
+    rc = cli.main(["infer", str(raw_file(models, "SYNTH_P002")), "--root", str(models.paths.root),
+                   "--true-label", "porosty",
+                   "--models", str(models.paths.models / "decision_tree.joblib")])
+    assert rc == 1 and "unknown label" in capsys.readouterr().err

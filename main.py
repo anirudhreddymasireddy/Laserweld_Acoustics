@@ -81,6 +81,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--dir", required=True, help="test folder (read in place, never copied)")
     p.add_argument("--models", nargs="*", default=None, help="model files (default: all in models/)")
     p.add_argument("--rules", default=None, help="YAML/JSON label rules")
+    p.add_argument("--labels", default=None,
+                   help="CSV with the true condition per file (columns: filename, labels, ...)")
+    p.add_argument("--write-template", action="store_true",
+                   help="only write a labels template for the folder, then stop")
     p = add("power-cv", "leave-one-power-out evaluation (train on other powers, test on one)")
     p.add_argument("--model", default="random_forest", choices=["random_forest", "decision_tree", "xgboost"])
     p = add("compare-groups", "compare feature families (e.g. MFCC vs LFCC) with grouped CV")
@@ -90,6 +94,9 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("infer", "analyse one recording with trained models")
     p.add_argument("recording")
     p.add_argument("--models", nargs="*", default=None, help="model files (default: all in models/)")
+    p.add_argument("--true-label", default=None,
+                   help="the real condition of this recording (e.g. overline): marks each model "
+                        "right or wrong")
     return ap
 
 
@@ -143,7 +150,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             res = P.stage_train_final(cfg, args.models)
             return 0 if any(r["status"] == "trained" for r in res.values()) else 2
         elif cmd == "evaluate-test":
-            P.stage_evaluate_test(cfg, args.dir, args.models, args.rules)
+            P.stage_evaluate_test(cfg, args.dir, args.models, args.rules, args.labels,
+                                  args.write_template)
         elif cmd == "power-cv":
             P.stage_power_cv(cfg, args.model)
         elif cmd == "compare-groups":
@@ -156,13 +164,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             models = args.models if args.models is not None else list_models(cfg.paths.models)
             if not models:
                 print("no trained models found in models/ (run train-final / train first)")
+            if args.true_label and args.true_label not in cfg.labels:
+                raise ValueError(f"unknown label {args.true_label!r}; allowed: {cfg.labels}")
             res = analyse_recording(args.recording, models, cfg)
             print("\n".join(res.summary_lines()))
+            comparison = None
+            if args.true_label:
+                from src.model_compare import compare_verdicts
+                comparison = compare_verdicts(res.model_verdicts(), args.true_label)
+                print(f"\nTrue condition: {args.true_label}")
+                for c in comparison:
+                    mark = "RIGHT" if c["correct"] else "WRONG"
+                    extra = ("" if c["agreement"] is None else
+                             f", {c['agreement']:.0%} of windows agreed")
+                    if not c["known_label"]:
+                        extra += " (this model was never trained on that condition)"
+                    print(f"  {mark}  {c['model']}: {c['prediction']}{extra}")
+                print("One recording cannot show which model is better in general; use "
+                      "evaluate-test on a labelled folder for that.")
             out = cfg.paths.reports / "inference"
             out.mkdir(parents=True, exist_ok=True)
             res.windows.to_csv(out / f"{res.name}_windows.csv", index=False)
             from src.evaluation import save_json
             save_json({"recording": str(args.recording), "verdicts": res.model_verdicts(),
+                       "true_label": args.true_label, "comparison": comparison,
                        "warnings": res.warnings, "processing": res.processing.description(),
                        "events": res.events.to_dict(orient="records")},
                       out / f"{res.name}_verdict.json")
